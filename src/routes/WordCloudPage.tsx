@@ -2,7 +2,8 @@ import { Cloud, MessageSquareText } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { WordCloudCanvas } from '../components/WordCloudCanvas'
-import { isSupabaseConfigured, requireSupabase } from '../lib/supabase'
+import { isSupabaseConfigured } from '../lib/supabase'
+import { sessionDb, subscribeSessionChanges } from '../lib/sessionDb'
 import type { Message, Session } from '../types'
 
 type CloudRange = 'all' | '3m' | '10m' | '1h'
@@ -44,9 +45,9 @@ export function WordCloudPage() {
     if (!isSupabaseConfigured || !sessionId) return
     const sequence = ++loadSequenceRef.current
     loadingRef.current = true
-    const supabase = requireSupabase()
+    const db = sessionDb(sessionId)
     try {
-      const { data: sessionData, error: sessionError } = await supabase
+      const { data: sessionData, error: sessionError } = await db
         .from('sessions')
         .select('*')
         .eq('id', sessionId)
@@ -57,7 +58,7 @@ export function WordCloudPage() {
       const loaded: Message[] = []
       const cutoff = cutoffFor(range)
       for (let from = 0; ; from += 1000) {
-        let query = supabase.from('messages').select('*').eq('session_id', sessionId)
+        let query = db.from('messages').select('*').eq('session_id', sessionId)
         if (cutoff) query = query.gte('created_at', cutoff)
         const { data, error } = await query.order('created_at').range(from, from + 999)
         if (error) throw error
@@ -87,11 +88,11 @@ export function WordCloudPage() {
     }
 
     loadingRef.current = true
-    const supabase = requireSupabase()
+    const db = sessionDb(sessionId)
     try {
       const incoming: Message[] = []
       for (let from = 0; ; from += 1000) {
-        const { data, error } = await supabase
+        const { data, error } = await db
           .from('messages')
           .select('*')
           .eq('session_id', sessionId)
@@ -118,14 +119,9 @@ export function WordCloudPage() {
 
   useEffect(() => {
     if (!isSupabaseConfigured || !sessionId) return
-    const supabase = requireSupabase()
-    const channel = supabase
-      .channel(`word-cloud:${sessionId}`)
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages', filter: `session_id=eq.${sessionId}` }, (payload) => {
-        mergeMessages([payload.new as Message])
-      })
-      .subscribe()
-    return () => { void supabase.removeChannel(channel) }
+    return subscribeSessionChanges(sessionId, (change) => {
+      if (change.table === 'messages' && change.type === 'INSERT' && change.record) mergeMessages([change.record as Message])
+    })
   }, [mergeMessages, sessionId])
 
   useEffect(() => {

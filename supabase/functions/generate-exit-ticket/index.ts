@@ -1,5 +1,6 @@
 import { corsHeaders, geminiThinkingConfig, jsonResponse, requestGemini } from '../_shared/ai.ts'
 import { getAdminClient, hashPresenterToken } from '../_shared/supabase.ts'
+import { signScreenshotRows } from '../_shared/session-read.ts'
 
 const exitTicketSchema = {
   type: 'object',
@@ -70,7 +71,7 @@ Deno.serve(async (req) => {
       supabase.from('questions').select('*').eq('session_id', sessionId).order('created_at').limit(500),
       supabase.from('answers').select('question_id, answer_value, answer_values, answer_text, is_correct').eq('session_id', sessionId).order('submitted_at').limit(10000),
       supabase.from('messages').select('content, created_at').eq('session_id', sessionId).order('created_at').limit(5000),
-      supabase.from('screenshots').select('id, public_url').eq('session_id', sessionId).order('created_at').limit(500),
+      supabase.from('screenshots').select('id, public_url, storage_path').eq('session_id', sessionId).order('created_at').limit(500),
       supabase.from('ai_summaries').select('question_id, output_json').eq('session_id', sessionId).eq('type', 'question_analysis').eq('status', 'success').order('created_at').limit(500),
       supabase.from('participants').select('id', { count: 'exact', head: true }).eq('session_id', sessionId),
     ])
@@ -81,7 +82,7 @@ Deno.serve(async (req) => {
     const questions = questionResult.data || []
     const answers = answerResult.data || []
     const messages = messageResult.data || []
-    const screenshots = new Map((screenshotResult.data || []).map((item) => [item.id, item.public_url]))
+    const screenshots = new Map((await signScreenshotRows(supabase, screenshotResult.data || [])).map((item) => [item.id, item.public_url]))
     const analyses = new Map((analysisResult.data || []).map((item) => [item.question_id, item.output_json]))
     const questionSummaries = questions.map((question, index) => {
       const questionAnswers = answers.filter((answer) => answer.question_id === question.id)

@@ -2,6 +2,7 @@ import type { RealtimeChannel } from '@supabase/supabase-js'
 import { partialFromPayload } from './captionText'
 import type { CaptionPartial } from './captionText'
 import { isSupabaseConfigured, requireSupabase } from './supabase'
+import { subscribeSessionChanges } from './sessionDb'
 import type { Caption } from '../types'
 
 // One realtime channel per session, shared by everything in the window that
@@ -30,7 +31,7 @@ type Entry = {
   partialListeners: Set<PartialListener>
   finalListeners: Set<FinalListener>
   seen: Set<string>
-  fallback: RealtimeChannel | null
+  fallback: (() => void) | null
   eventListeners: Map<string, Set<(payload: unknown) => void>>
 }
 
@@ -104,12 +105,11 @@ export function subscribeLiveFinals(sessionId: string, callback: FinalListener) 
   const entry = entryFor(sessionId)
   entry.finalListeners.add(callback)
   if (!entry.fallback) {
-    entry.fallback = requireSupabase()
-      .channel(`captions-fallback:${sessionId}`)
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'captions', filter: `session_id=eq.${sessionId}` }, (payload) => {
-        deliverFinal(sessionId, payload.new as Caption)
-      })
-      .subscribe()
+    // The fallback is the session's change feed (a broadcast topic handed out
+    // by the edge functions), since the captions table is not readable here.
+    entry.fallback = subscribeSessionChanges(sessionId, (change) => {
+      if (change.table === 'captions' && change.type === 'INSERT' && change.record) deliverFinal(sessionId, change.record as Caption)
+    })
   }
   return () => {
     entries.get(sessionId)?.finalListeners.delete(callback)

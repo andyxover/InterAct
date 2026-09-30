@@ -2,6 +2,7 @@ import { corsHeaders, jsonResponse } from '../_shared/ai.ts'
 import { analyzeAudioResponse, removeRecording } from '../_shared/audio-analysis.ts'
 import { gradeCustomQuizAttempt } from '../_shared/custom-quiz.ts'
 import { getAdminClient, hashParticipantToken } from '../_shared/supabase.ts'
+import { runReads, sessionTopic, signedScreenshotUrl } from '../_shared/session-read.ts'
 
 declare const EdgeRuntime: { waitUntil(promise: Promise<unknown>): void }
 
@@ -39,6 +40,20 @@ Deno.serve(async (req) => {
     const input = await req.json()
     action = typeof input.action === 'string' ? input.action : ''
     const supabase = getAdminClient()
+
+    // The join page looks a session up by its code or id before the student
+    // has a participant key. Only the public facts about the session go back.
+    if (action === 'lookup_session') {
+      const reference = typeof input.sessionReference === 'string' ? input.sessionReference.trim().slice(0, 64) : ''
+      if (!reference) return jsonResponse({ session: null })
+      const { data: session, error } = await supabase
+        .from('sessions')
+        .select('id, title, code, status, created_at, ended_at, danmaku_enabled, anonymous_enabled')
+        .eq(validUuid(reference) ? 'id' : 'code', reference)
+        .maybeSingle()
+      if (error) throw error
+      return jsonResponse({ session: session || null })
+    }
 
     if (action === 'join_session') {
       const reference = typeof input.sessionReference === 'string' ? input.sessionReference.trim() : ''
@@ -104,6 +119,26 @@ Deno.serve(async (req) => {
     const sessionId = typeof input.sessionId === 'string' ? input.sessionId : ''
     const participantId = typeof input.participantId === 'string' ? input.participantId : ''
     const participantToken = typeof input.participantToken === 'string' ? input.participantToken : ''
+
+    // Reads for the student page. A verified participant sees the session's
+    // shared material and only their own personal rows; anyone else (e.g. a
+    // late visitor to an ended session) sees only that the session exists.
+    if (action === 'read') {
+      if (!validUuid(sessionId)) return jsonResponse({ message: '場次資料不完整。' }, 400)
+      const participant = participantToken
+        ? await verifyParticipant(supabase, sessionId, participantId, participantToken)
+        : null
+      const scope = participant
+        ? { role: 'participant' as const, sessionId, participantId: participant.id }
+        : { role: 'guest' as const, sessionId }
+      return jsonResponse({ results: await runReads(supabase, scope, input.queries), verified: Boolean(participant) })
+    }
+
+    if (action === 'get_channel') {
+      const participant = await verifyParticipant(supabase, sessionId, participantId, participantToken)
+      if (!participant) return jsonResponse({ topic: null })
+      return jsonResponse({ topic: await sessionTopic(supabase, sessionId, 'participant') })
+    }
 
     if (['get_custom_quiz', 'submit_custom_quiz', 'retry_custom_quiz_grading'].includes(action)) {
       const participant = await verifyParticipant(supabase, sessionId, participantId, participantToken)
@@ -367,14 +402,15 @@ Deno.serve(async (req) => {
       try {
         const { data: screenshot, error: screenshotError } = await supabase
           .from('screenshots')
-          .select('public_url')
+          .select('public_url, storage_path')
           .eq('id', question.screenshot_id)
           .single()
         if (screenshotError || !screenshot?.public_url) throw new Error('找不到錄音題目的截圖。')
+        const screenshotFetchUrl = await signedScreenshotUrl(supabase, screenshot.storage_path) || screenshot.public_url
         const request = {
           mode: question.type as 'pronunciation' | 'oral_response',
           promptText: question.prompt_text,
-          screenshotUrl: screenshot.public_url,
+          screenshotUrl: screenshotFetchUrl,
           audioBytes: new Uint8Array(await audioBlob.arrayBuffer()),
           audioMimeType: 'audio/wav',
         }
@@ -461,6 +497,8 @@ Deno.serve(async (req) => {
         ? '搶答失敗，請稍後再試。'
         : action === 'join_session'
           ? '加入場次失敗，請稍後再試。'
+          : action === 'read' || action === 'lookup_session' || action === 'get_channel'
+            ? '讀取場次資料失敗，請稍後再試。'
           : '錄音處理失敗，請稍後再試。',
     }, 500)
   }

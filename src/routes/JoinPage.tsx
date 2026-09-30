@@ -34,15 +34,13 @@ export function JoinPage() {
     let cancelled = false
     setSessionChecked(false)
     setSessionLookupError('')
-    const isSessionId = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(sessionReference)
-    requireSupabase()
-      .from('sessions')
-      .select('*')
-      .eq(isSessionId ? 'id' : 'code', sessionReference)
-      .maybeSingle()
+    // The session table is not readable from the browser; the function
+    // returns only the public facts needed to show the join form.
+    requireSupabase().functions
+      .invoke('participant-action', { body: { action: 'lookup_session', sessionReference } })
       .then(({ data, error: lookupError }) => {
         if (cancelled) return
-        setSession((data as Session | null) || null)
+        setSession((data?.session as Session | null) || null)
         setSessionLookupError(lookupError ? (locale === 'en' ? 'Unable to load this session. Please refresh and try again.' : '暫時無法載入場次，請重新整理後再試。') : '')
         setSessionChecked(true)
       })

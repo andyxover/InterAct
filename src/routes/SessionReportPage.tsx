@@ -3,10 +3,9 @@ import { ArrowLeft, BookOpen, ChartNoAxesCombined, Clock, Download, ListChecks, 
 import { getPresenterToken } from '../lib/presenterAuth'
 import { useSessionReportBack } from '../lib/sessionReportNavigation'
 import { requireSupabase } from '../lib/supabase'
+import { sessionDb } from '../lib/sessionDb'
 import type { AiSummary, Answer, AudioResponse, Caption, ExitTicket, Message, Participant, Question, Screenshot, Session, SessionAnalysis, SessionCustomQuizResults, SessionMetrics, SessionReportData, SharedContent } from '../types'
 import { useParams, useSearchParams } from 'react-router-dom'
-
-const PAGE_SIZE = 1000
 
 const questionTypeLabels: Record<Question['type'], string> = {
   send_screen: '派送畫面',
@@ -17,22 +16,6 @@ const questionTypeLabels: Record<Question['type'], string> = {
   pronunciation: '朗讀發音',
   oral_response: '口語表達',
   custom_quiz: '自訂測驗',
-}
-
-async function fetchAllRows<T>(table: string, sessionId: string, orderColumn: string) {
-  const rows: T[] = []
-  for (let from = 0; ; from += PAGE_SIZE) {
-    const { data, error } = await requireSupabase()
-      .from(table)
-      .select('*')
-      .eq('session_id', sessionId)
-      .order(orderColumn)
-      .range(from, from + PAGE_SIZE - 1)
-    if (error) throw error
-    const page = (data || []) as T[]
-    rows.push(...page)
-    if (page.length < PAGE_SIZE) return rows
-  }
 }
 
 async function edgeFunctionMessage(error: unknown) {
@@ -73,23 +56,21 @@ export function SessionReportPage() {
 
   const loadReportData = useCallback(async () => {
     const supabase = requireSupabase()
-    const { data: session, error: sessionError } = await supabase.from('sessions').select('*').eq('id', sessionId).single()
-    if (sessionError) throw sessionError
-
-    const [participants, captions, messages, sharedContents, screenshots, questions, answers, aiSummaries, exitTickets] = await Promise.all([
-      fetchAllRows<Participant>('participants', sessionId, 'joined_at'),
-      fetchAllRows<Caption>('captions', sessionId, 'created_at'),
-      fetchAllRows<Message>('messages', sessionId, 'created_at'),
-      fetchAllRows<SharedContent>('shared_contents', sessionId, 'created_at'),
-      fetchAllRows<Screenshot>('screenshots', sessionId, 'created_at'),
-      fetchAllRows<Question>('questions', sessionId, 'created_at'),
-      fetchAllRows<Answer>('answers', sessionId, 'submitted_at'),
-      fetchAllRows<AiSummary>('ai_summaries', sessionId, 'created_at'),
-      fetchAllRows<ExitTicket>('exit_tickets', sessionId, 'submitted_at'),
-    ])
-
     const presenterToken = getPresenterToken(sessionId)
-    if (!presenterToken) throw new Error('找不到這個場次的講者權限，無法讀取錄音評測。')
+    if (!presenterToken) throw new Error('找不到這個場次的講者權限，無法讀取課堂報告。')
+    // The classroom tables are read on the server after it checks the
+    // presenter token (they are not readable with the browser's anon key).
+    const { data: report, error: reportError } = await supabase.functions.invoke('presenter-action', {
+      body: { action: 'get_session_report', sessionId, presenterToken },
+    })
+    if (reportError) throw new Error(await edgeFunctionMessage(reportError))
+    const {
+      session, participants, captions, messages, sharedContents, screenshots, questions, answers, aiSummaries, exitTickets,
+    } = report as {
+      session: Session; participants: Participant[]; captions: Caption[]; messages: Message[]; sharedContents: SharedContent[]
+      screenshots: Screenshot[]; questions: Question[]; answers: Answer[]; aiSummaries: AiSummary[]; exitTickets: ExitTicket[]
+    }
+
     const [recordingResult, customQuizResult] = await Promise.all([
       supabase.functions.invoke('presenter-action', {
         body: { action: 'get_session_recording_results', sessionId, presenterToken },
@@ -160,7 +141,7 @@ export function SessionReportPage() {
     setLoading(true)
     setError('')
     try {
-      const { data, error: summaryError } = await requireSupabase()
+      const { data, error: summaryError } = await sessionDb(sessionId)
         .from('ai_summaries')
         .select('*')
         .eq('session_id', sessionId)

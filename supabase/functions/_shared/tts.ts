@@ -1,4 +1,4 @@
-// Spoken captions, synthesised once and kept in a public bucket so every
+// Spoken captions, synthesised once and kept in a private bucket so every
 // listener fetches the same file. Shared by live-caption (which warms the
 // audio the moment a caption is stored) and caption-tts (which a listener
 // calls, and which normally finds the file already there).
@@ -61,7 +61,7 @@ async function synthesize(apiKey: string, text: string) {
 }
 
 /**
- * The public URL of this caption's audio in the given language, synthesising
+ * A signed URL of this caption's audio in the given language, synthesising
  * and storing it if nobody has yet. Returns null when there is nothing to say.
  */
 export async function ensureSpokenCaption(
@@ -73,18 +73,27 @@ export async function ensureSpokenCaption(
   const text = spokenTextFor(caption, lang)
   if (!text) return null
   const path = audioPath(caption, lang)
-  const { data: publicUrlData } = supabase.storage.from(TTS_BUCKET).getPublicUrl(path)
-  const publicUrl = publicUrlData.publicUrl
+  // The bucket is private: listeners get a short-lived signed link, handed
+  // out only by caption-tts after it has checked their participant key.
+  const signedUrl = async () => {
+    const { data } = await supabase.storage.from(TTS_BUCKET).createSignedUrl(path, 60 * 60)
+    return data?.signedUrl || null
+  }
 
-  const existing = await fetch(publicUrl, { method: 'HEAD' }).catch(() => null)
-  if (existing?.ok) return { url: publicUrl, cached: true }
+  const existingUrl = await signedUrl()
+  if (existingUrl) {
+    const existing = await fetch(existingUrl, { method: 'HEAD' }).catch(() => null)
+    if (existing?.ok) return { url: existingUrl, cached: true }
+  }
 
   const audio = await synthesize(apiKey, text)
   // Bucket is created lazily so deployments need no extra setup step.
-  await supabase.storage.createBucket(TTS_BUCKET, { public: true }).catch(() => null)
+  await supabase.storage.createBucket(TTS_BUCKET, { public: false }).catch(() => null)
   const { error: uploadError } = await supabase.storage
     .from(TTS_BUCKET)
     .upload(path, audio, { contentType: 'audio/mpeg', upsert: true })
   if (uploadError) throw uploadError
-  return { url: publicUrl, cached: false }
+  const url = await signedUrl()
+  if (!url) throw new Error('Could not sign the caption audio URL.')
+  return { url, cached: false }
 }

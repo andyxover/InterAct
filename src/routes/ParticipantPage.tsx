@@ -25,6 +25,7 @@ import {
   messageUsage,
 } from '../lib/messageLimit'
 import { isSupabaseConfigured, requireSupabase } from '../lib/supabase'
+import { sessionDb, subscribeSessionChanges } from '../lib/sessionDb'
 import { useSessionPresence } from '../lib/useSessionPresence'
 import { participantLocaleFromStorage, participantText } from '../lib/participantI18n'
 import type { ParticipantLocale } from '../lib/participantI18n'
@@ -91,14 +92,15 @@ export function ParticipantPage() {
     if (!isSupabaseConfigured || !sessionId || !participantId) return
     const requestId = ++loadSequence.current
     const supabase = requireSupabase()
+    const db = sessionDb(sessionId)
     const [{ data: sessionData }, { data: participantData }, { data: exitTicketData }, { data: sharedContentData }, { data: buzzerData }, { data: allQuestions }, { data: allAnswers }] = await Promise.all([
-      supabase.from('sessions').select('*').eq('id', sessionId).single(),
-      supabase.from('participants').select('*').eq('id', participantId).single(),
-      supabase.from('exit_tickets').select('*').eq('session_id', sessionId).eq('participant_id', participantId).maybeSingle(),
-      supabase.from('shared_contents').select('*').eq('session_id', sessionId).order('created_at', { ascending: false }),
-      supabase.from('session_events').select('*').eq('session_id', sessionId).eq('event_type', 'buzzer').order('created_at', { ascending: false }).limit(1).maybeSingle(),
-      supabase.from('questions').select('*').eq('session_id', sessionId).order('created_at'),
-      supabase.from('answers').select('*').eq('session_id', sessionId).eq('participant_id', participantId).order('submitted_at'),
+      db.from('sessions').select('*').eq('id', sessionId).single(),
+      db.from('participants').select('*').eq('id', participantId).single(),
+      db.from('exit_tickets').select('*').eq('session_id', sessionId).eq('participant_id', participantId).maybeSingle(),
+      db.from('shared_contents').select('*').eq('session_id', sessionId).order('created_at', { ascending: false }),
+      db.from('session_events').select('*').eq('session_id', sessionId).eq('event_type', 'buzzer').order('created_at', { ascending: false }).limit(1).maybeSingle(),
+      db.from('questions').select('*').eq('session_id', sessionId).order('created_at'),
+      db.from('answers').select('*').eq('session_id', sessionId).eq('participant_id', participantId).order('submitted_at'),
     ])
     if (requestId !== loadSequence.current) return
     const nextSession = sessionData as Session | null
@@ -116,7 +118,7 @@ export function ParticipantPage() {
 
     const screenshotIds = [...new Set(answeredQuestions.map((item) => item.screenshot_id).filter((id): id is string => Boolean(id)))]
     if (screenshotIds.length) {
-      const { data: historyScreenshotData } = await supabase.from('screenshots').select('*').in('id', screenshotIds)
+      const { data: historyScreenshotData } = await db.from('screenshots').select('*').in('id', screenshotIds)
       if (requestId !== loadSequence.current) return
       setHistoryScreenshots(Object.fromEntries(((historyScreenshotData || []) as Screenshot[]).map((item) => [item.id, item])))
     } else {
@@ -124,7 +126,7 @@ export function ParticipantPage() {
     }
 
     if (nextSession?.status === 'ended') {
-      const { data: summaryData } = await supabase
+      const { data: summaryData } = await db
         .from('ai_summaries')
         .select('*')
         .eq('session_id', sessionId)
@@ -140,8 +142,8 @@ export function ParticipantPage() {
 
     if (nextSession?.current_question_id) {
       const [{ data: questionData }, { data: answerData }] = await Promise.all([
-        supabase.from('questions').select('*').eq('id', nextSession.current_question_id).single(),
-        supabase.from('answers').select('*').eq('question_id', nextSession.current_question_id).eq('participant_id', participantId).maybeSingle(),
+        db.from('questions').select('*').eq('id', nextSession.current_question_id).single(),
+        db.from('answers').select('*').eq('question_id', nextSession.current_question_id).eq('participant_id', participantId).maybeSingle(),
       ])
       if (requestId !== loadSequence.current) return
       const nextQuestion = questionData as Question | null
@@ -195,7 +197,7 @@ export function ParticipantPage() {
       }
 
       if (nextQuestion?.screenshot_id) {
-        const { data } = await supabase.from('screenshots').select('*').eq('id', nextQuestion.screenshot_id).single()
+        const { data } = await db.from('screenshots').select('*').eq('id', nextQuestion.screenshot_id).single()
         if (requestId !== loadSequence.current) return
         setScreenshot(data as Screenshot | null)
       } else {
@@ -261,18 +263,10 @@ export function ParticipantPage() {
 
   useEffect(() => {
     if (!isSupabaseConfigured || !sessionId || !participantId) return
-    const supabase = requireSupabase()
-    const channel = supabase
-      .channel(`participant:${sessionId}:${participantId}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'sessions', filter: `id=eq.${sessionId}` }, loadAll)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'questions', filter: `session_id=eq.${sessionId}` }, loadAll)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'answers', filter: `participant_id=eq.${participantId}` }, loadAll)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'screenshots', filter: `session_id=eq.${sessionId}` }, loadAll)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'exit_tickets', filter: `participant_id=eq.${participantId}` }, loadAll)
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'ai_summaries', filter: `session_id=eq.${sessionId}` }, loadAll)
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'shared_contents', filter: `session_id=eq.${sessionId}` }, loadAll)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'session_events', filter: `session_id=eq.${sessionId}` }, (payload) => {
-        const event = payload.new as SessionEvent
+    return subscribeSessionChanges(sessionId, (change) => {
+      if (change.table === 'session_events') {
+        const event = change.record as SessionEvent | undefined
+        if (!event) return
         if (event.event_type === 'buzzer') {
           setBuzzerEvent(event)
           setLotteryEvent(null)
@@ -286,12 +280,12 @@ export function ParticipantPage() {
             setLotteryEvent((current) => current?.id === event.id ? null : current)
           }
         }
-      })
-      .subscribe()
-
-    return () => {
-      supabase.removeChannel(channel)
-    }
+        return
+      }
+      if (['answers', 'exit_tickets'].includes(change.table) && change.participant_id !== participantId) return
+      if (['ai_summaries', 'shared_contents'].includes(change.table) && change.type !== 'INSERT') return
+      if (['*', 'sessions', 'questions', 'answers', 'screenshots', 'exit_tickets', 'ai_summaries', 'shared_contents'].includes(change.table)) void loadAll()
+    })
   }, [loadAll, participantId, sessionId])
 
   useEffect(() => {
@@ -331,7 +325,7 @@ export function ParticipantPage() {
     const answerValues = Array.isArray(value) ? value : null
     const singleValue = Array.isArray(value) ? null : value
     try {
-      const { data, error: insertError } = await requireSupabase()
+      const { error: insertError } = await requireSupabase()
         .from('answers')
         .insert({
           session_id: sessionId,
@@ -342,10 +336,11 @@ export function ParticipantPage() {
           answer_values: isShortAnswer ? null : answerValues,
           answer_text: isShortAnswer ? singleValue : null,
         })
-        .select('*')
-        .single()
       if (insertError) throw insertError
-      setAnswer(data as Answer)
+      // Inserted without RETURNING (students cannot SELECT); read it back.
+      const { data } = await sessionDb(sessionId).from('answers').select('*')
+        .eq('question_id', question.id).eq('participant_id', participant.id).maybeSingle()
+      setAnswer(data as Answer | null)
     } catch (err) {
       setError(err instanceof Error ? err.message : '作答失敗，可能已經提交過。')
     }
@@ -441,7 +436,7 @@ export function ParticipantPage() {
     setExitTicketBusy(true)
     setError('')
     try {
-      const { data, error: insertError } = await requireSupabase()
+      const { error: insertError } = await requireSupabase()
         .from('exit_tickets')
         .insert({
           session_id: sessionId,
@@ -452,10 +447,10 @@ export function ParticipantPage() {
           understanding_score: value.rating,
           engagement_score: null,
         })
-        .select('*')
-        .single()
       if (insertError) throw insertError
-      setExitTicket(data as ExitTicket)
+      const { data } = await sessionDb(sessionId).from('exit_tickets').select('*')
+        .eq('participant_id', participant.id).maybeSingle()
+      setExitTicket(data as ExitTicket | null)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Exit Ticket 送出失敗，可能已經提交過。')
     } finally {

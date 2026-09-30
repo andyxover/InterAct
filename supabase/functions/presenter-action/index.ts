@@ -1,6 +1,7 @@
 import { callAiJson, corsHeaders, jsonResponse } from '../_shared/ai.ts'
 import { generateCustomQuiz } from '../_shared/custom-quiz.ts'
 import { getAdminClient, hashPresenterToken } from '../_shared/supabase.ts'
+import { runReads, sessionReport, sessionTopic, signScreenshotRows, signedScreenshotUrl } from '../_shared/session-read.ts'
 
 type ParticipantRecord = { id: string; name: string }
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
@@ -149,6 +150,20 @@ Deno.serve(async (req) => {
       .maybeSingle()
     if (!keyRecord) return jsonResponse({ message: '講者權限驗證失敗。' }, 403)
 
+    // Reads for the teacher's own pages (live control panel, overlay, word
+    // cloud, report). The tables have no anon SELECT any more.
+    if (action === 'read') {
+      return jsonResponse({ results: await runReads(supabase, { role: 'presenter', sessionId }, input.queries) })
+    }
+
+    if (action === 'get_session_report') {
+      return jsonResponse(await sessionReport(supabase, sessionId))
+    }
+
+    if (action === 'get_channel') {
+      return jsonResponse({ topic: await sessionTopic(supabase, sessionId, 'presenter') })
+    }
+
     if (action === 'update_session') {
       const values: Record<string, boolean | number | string | string[] | null> = {}
       if (typeof input.danmakuEnabled === 'boolean') values.danmaku_enabled = input.danmakuEnabled
@@ -217,6 +232,7 @@ Deno.serve(async (req) => {
       }
 
       const { data: publicData } = supabase.storage.from('interact-screenshots').getPublicUrl(storagePath)
+      const screenshotFetchUrl = await signedScreenshotUrl(supabase, storagePath) || publicData.publicUrl
       const stoppedAt = new Date().toISOString()
       const { error: stopError } = await supabase.from('questions')
         .update({ status: 'stopped', stopped_at: stoppedAt })
@@ -255,7 +271,7 @@ Deno.serve(async (req) => {
       const generateInBackground = async () => {
         try {
           const generated = await generateCustomQuiz({
-            screenshotUrl: publicData.publicUrl,
+            screenshotUrl: screenshotFetchUrl,
             direction,
             requestedCount,
             requestedType: requestedType as 'random' | 'multiple_choice' | 'fill_blank' | 'short_answer',
@@ -389,7 +405,8 @@ Deno.serve(async (req) => {
           : Promise.resolve({ data: null, error: null }),
       ])
       if (keyError || answerError || screenshotError) throw keyError || answerError || screenshotError
-      return jsonResponse({ quiz, items: items || [], attempts: attempts || [], answers: answers || [], keys: keys || [], screenshot: screenshot || null })
+      const [signedScreenshot] = screenshot ? await signScreenshotRows(supabase, [screenshot]) : [null]
+      return jsonResponse({ quiz, items: items || [], attempts: attempts || [], answers: answers || [], keys: keys || [], screenshot: signedScreenshot || null })
     }
 
     if (action === 'update_custom_quiz_key') {

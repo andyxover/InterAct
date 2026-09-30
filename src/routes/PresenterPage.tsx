@@ -26,6 +26,7 @@ import { endManagedSession } from '../lib/presenterSessions'
 import { isBuzzerPending } from '../lib/buzzer'
 import { buildJoinUrl } from '../lib/qrcode'
 import { isSupabaseConfigured, requireSupabase } from '../lib/supabase'
+import { sessionDb, subscribeSessionChanges } from '../lib/sessionDb'
 import { useSessionPresence } from '../lib/useSessionPresence'
 import type { AiSummary, Answer, AudioResponse, BuzzerSessionEvent, ExitTicket, LotterySessionEvent, Participant, PresenterQuizResults, Question, QuestionAnalysis, QuestionType, Session, SessionEvent } from '../types'
 import { useParams } from 'react-router-dom'
@@ -292,12 +293,13 @@ export function PresenterPage() {
     if (!isSupabaseConfigured || !sessionId) return
 
     const supabase = requireSupabase()
+    const db = sessionDb(sessionId)
     const [{ data: sessionData }, { data: participantData }, { data: questionListData }, { data: answerQuestionData }, { data: exitTicketData }] = await Promise.all([
-      supabase.from('sessions').select('*').eq('id', sessionId).single(),
-      supabase.from('participants').select('*').eq('session_id', sessionId).order('joined_at'),
-      supabase.from('questions').select('*').eq('session_id', sessionId).order('created_at'),
-      supabase.from('answers').select('question_id').eq('session_id', sessionId),
-      supabase.from('exit_tickets').select('*').eq('session_id', sessionId).order('submitted_at'),
+      db.from('sessions').select('*').eq('id', sessionId).single(),
+      db.from('participants').select('*').eq('session_id', sessionId).order('joined_at'),
+      db.from('questions').select('*').eq('session_id', sessionId).order('created_at'),
+      db.from('answers').select('question_id').eq('session_id', sessionId),
+      db.from('exit_tickets').select('*').eq('session_id', sessionId).order('submitted_at'),
     ])
 
     const nextSession = sessionData as Session | null
@@ -306,7 +308,7 @@ export function PresenterPage() {
     setParticipants((participantData || []) as Participant[])
     setQuestions(nextQuestions)
     setExitTickets((exitTicketData || []) as ExitTicket[])
-    setAnswerCounts((answerQuestionData || []).reduce<Record<string, number>>((counts, answer) => {
+    setAnswerCounts(((answerQuestionData || []) as Array<{ question_id: string }>).reduce<Record<string, number>>((counts, answer) => {
       counts[answer.question_id] = (counts[answer.question_id] || 0) + 1
       return counts
     }, {}))
@@ -318,9 +320,9 @@ export function PresenterPage() {
 
     if (targetQuestionId) {
       const [{ data: questionData }, { data: answerData }, { data: summaryData }] = await Promise.all([
-        supabase.from('questions').select('*').eq('id', targetQuestionId).single(),
-        supabase.from('answers').select('*').eq('question_id', targetQuestionId).order('submitted_at'),
-        supabase
+        db.from('questions').select('*').eq('id', targetQuestionId).single(),
+        db.from('answers').select('*').eq('question_id', targetQuestionId).order('submitted_at'),
+        db
           .from('ai_summaries')
           .select('*')
           .eq('question_id', targetQuestionId)
@@ -410,17 +412,10 @@ export function PresenterPage() {
 
   useEffect(() => {
     if (!isSupabaseConfigured || !sessionId) return
-    const supabase = requireSupabase()
-    const channel = supabase
-      .channel(`presenter:${sessionId}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'sessions', filter: `id=eq.${sessionId}` }, loadAll)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'participants', filter: `session_id=eq.${sessionId}` }, loadAll)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'questions', filter: `session_id=eq.${sessionId}` }, loadAll)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'answers', filter: `session_id=eq.${sessionId}` }, loadAll)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'screenshots', filter: `session_id=eq.${sessionId}` }, loadAll)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'exit_tickets', filter: `session_id=eq.${sessionId}` }, loadAll)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'session_events', filter: `session_id=eq.${sessionId}` }, (payload) => {
-        const event = payload.new as SessionEvent
+    return subscribeSessionChanges(sessionId, (change) => {
+      if (change.table === 'session_events') {
+        const event = change.record as SessionEvent | undefined
+        if (!event) return
         if (event.event_type === 'buzzer') {
           setBuzzerEvent(event)
           setLotteryEvent(null)
@@ -428,11 +423,10 @@ export function PresenterPage() {
           setLotteryEvent(event)
           setBuzzerEvent(null)
         }
-      })
-      .subscribe()
-    return () => {
-      supabase.removeChannel(channel)
-    }
+        return
+      }
+      if (['*', 'sessions', 'participants', 'questions', 'answers', 'screenshots', 'exit_tickets'].includes(change.table)) void loadAll()
+    })
   }, [loadAll, sessionId])
 
   useEffect(() => {
@@ -887,14 +881,14 @@ export function PresenterPage() {
     setBusy(true)
     setAnalysisError('')
     try {
-      const { data, error } = await requireSupabase()
+      const { data, error } = await sessionDb(sessionId)
         .from('answers')
         .select('participant_id')
         .eq('session_id', sessionId)
         .eq('question_id', questionId)
       if (error) throw error
 
-      const answeredParticipantIds = new Set((data || []).map((answer) => answer.participant_id))
+      const answeredParticipantIds = new Set(((data || []) as Array<{ participant_id: string }>).map((answer) => answer.participant_id))
       const unansweredIds = onlineParticipants
         .filter((participant) => !answeredParticipantIds.has(participant.id))
         .map((participant) => participant.id)

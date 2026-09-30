@@ -1,5 +1,6 @@
 import { corsHeaders, jsonResponse } from '../_shared/ai.ts'
 import { getAdminClient, hashPresenterToken } from '../_shared/supabase.ts'
+import { signedScreenshotUrl } from '../_shared/session-read.ts'
 
 const analysisSchema = {
   type: 'object',
@@ -136,7 +137,7 @@ Deno.serve(async (req) => {
     if (!question.screenshot_id) return jsonResponse({ message: '這個題目沒有截圖。' }, 400)
 
     const [{ data: screenshot }, { data: answers }, participantResult] = await Promise.all([
-      supabase.from('screenshots').select('public_url').eq('id', question.screenshot_id).single(),
+      supabase.from('screenshots').select('public_url, storage_path').eq('id', question.screenshot_id).single(),
       supabase.from('answers').select('answer_value, answer_values, answer_text').eq('question_id', questionId).order('submitted_at'),
       supabase.from('participants').select('id', { count: 'exact', head: true }).eq('session_id', sessionId),
     ])
@@ -174,7 +175,7 @@ Deno.serve(async (req) => {
     const fallbackModel = Deno.env.get('GEMINI_REALTIME_FALLBACK_MODEL') || 'gemini-3.6-flash'
     if (!geminiKey) return jsonResponse({ message: 'Supabase 尚未設定 GEMINI_API_KEY。' }, 503)
 
-    const imageResponse = await fetch(screenshot.public_url)
+    const imageResponse = await fetch(await signedScreenshotUrl(supabase, screenshot.storage_path) || screenshot.public_url)
     if (!imageResponse.ok) throw new Error(`Could not download screenshot (${imageResponse.status}).`)
     const mimeType = imageResponse.headers.get('content-type') || 'image/png'
     const imageBase64 = bytesToBase64(new Uint8Array(await imageResponse.arrayBuffer()))

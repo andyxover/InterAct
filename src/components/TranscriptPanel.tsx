@@ -5,7 +5,8 @@ import type { CaptionPartial } from '../lib/captionText'
 import { subscribeLiveFinals, subscribeLivePartials } from '../lib/liveChannel'
 import { participantText } from '../lib/participantI18n'
 import type { ParticipantLocale } from '../lib/participantI18n'
-import { isSupabaseConfigured, requireSupabase } from '../lib/supabase'
+import { isSupabaseConfigured } from '../lib/supabase'
+import { sessionDb } from '../lib/sessionDb'
 import type { Caption } from '../types'
 
 const HISTORY_LIMIT = 100
@@ -48,10 +49,9 @@ export function TranscriptPanel({ sessionId, locale }: Props) {
 
   useEffect(() => {
     if (!open || !isSupabaseConfigured || !sessionId) return
-    const supabase = requireSupabase()
     let cancelled = false
 
-    void supabase
+    void sessionDb(sessionId)
       .from('captions')
       .select('*')
       .eq('session_id', sessionId)
