@@ -7,6 +7,7 @@ import type { ParticipantLocale } from '../lib/participantI18n'
 
 // The presenter announces every 8 s; three misses with no connection up means it is gone.
 const STATE_STALE_MS = 26_000
+const JITTER_BUFFER_MS = 250
 const TICK_MS = 3_000
 // An offer unanswered this long was lost in transit; send a fresh one.
 const OFFER_TIMEOUT_MS = 10_000
@@ -156,7 +157,14 @@ export function InterpretationPlayer({ sessionId, participantId, locale, languag
       pc = next
       phase = 'offered'
       offeredAt = Date.now()
-      next.addTransceiver('audio', { direction: 'recvonly' })
+      const transceiver = next.addTransceiver('audio', { direction: 'recvonly' })
+      // School Wi-Fi is bursty. A slightly deeper jitter buffer (a quarter
+      // second) trades a little delay for speech without dropouts.
+      try {
+        const receiver = transceiver.receiver as unknown as Record<string, unknown>
+        if ('jitterBufferTarget' in receiver) receiver.jitterBufferTarget = JITTER_BUFFER_MS
+        else if ('playoutDelayHint' in receiver) receiver.playoutDelayHint = JITTER_BUFFER_MS / 1000
+      } catch { /* older browsers: keep their default */ }
       next.onicecandidate = (event) => {
         if (!event.candidate) return
         void sendLive(sessionId, 'rtc-ice', { participantId, to: 'presenter', candidate: event.candidate.toJSON() })

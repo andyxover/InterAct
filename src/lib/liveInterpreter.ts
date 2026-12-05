@@ -96,7 +96,17 @@ type Options = {
 
 const SAMPLE_RATE = 24000
 const MAX_RECONNECT_ATTEMPTS = 8
-const LEAD_S = 0.05
+// Playback margin. The translation arrives at exactly real-time pace (about
+// a quarter second of speech every quarter second), so a margin of a few tens
+// of milliseconds turns every late packet into an audible gap. Each phrase
+// starts this far ahead; a phrase that still runs dry widens it, up to the cap,
+// and the margin eases back once playback has been smooth for a while.
+const LEAD_START_S = 0.2
+const LEAD_STEP_S = 0.1
+const LEAD_MAX_S = 0.6
+// Chunks this close to the end of the queue belong to the same phrase.
+const SAME_PHRASE_S = 0.5
+const LEAD_RELAX_MS = 30_000
 const KEEP_TEXT_CHARS = 400
 const SILENCE_WARN_MS = 12000
 const SILENCE_RMS = 0.004
@@ -364,12 +374,23 @@ export async function startInterpreter({ sessionId, presenterToken, language, ou
   document.addEventListener('visibilitychange', resume)
   const resumeTimer = window.setInterval(resume, 5000)
 
+  let lead = LEAD_START_S
+  let lastUnderrunAt = 0
   const schedule = (buffer: AudioBuffer) => {
     const node = outCtx.createBufferSource()
     node.buffer = buffer
     if (toDevice) node.connect(outCtx.destination)
     if (phoneDestination) node.connect(phoneDestination)
-    const startAt = Math.max(outCtx.currentTime + LEAD_S, nextPlayAt)
+    const now = outCtx.currentTime
+    if (nextPlayAt > 0 && nextPlayAt < now && now - nextPlayAt < SAME_PHRASE_S) {
+      // The queue ran dry in the middle of a phrase: a gap the class heard.
+      lead = Math.min(LEAD_MAX_S, lead + LEAD_STEP_S)
+      lastUnderrunAt = Date.now()
+    } else if (lead > LEAD_START_S && Date.now() - lastUnderrunAt > LEAD_RELAX_MS) {
+      lead = Math.max(LEAD_START_S, lead - LEAD_STEP_S)
+      lastUnderrunAt = Date.now()
+    }
+    const startAt = Math.max(now + lead, nextPlayAt)
     node.start(startAt)
     nextPlayAt = startAt + buffer.duration
     onActivity?.('speaking')

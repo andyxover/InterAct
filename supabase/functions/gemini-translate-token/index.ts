@@ -14,8 +14,11 @@ const LANGUAGES: Record<string, string> = {
 // Long enough for a lesson; the app reconnects with the same token through
 // session resumption when Google closes a connection.
 const TOKEN_MINUTES = 120
+// Google preset voices the presenter may pick. Without one, the model copies
+// each speaker's own voice and pacing ("instant voice replication").
+const PRESET_VOICES = new Set(['Kore', 'Puck', 'Charon', 'Aoede', 'Fenrir', 'Leda', 'Orus', 'Zephyr'])
 
-export function translationSetup(targetLanguageCode: string) {
+export function translationSetup(targetLanguageCode: string, voiceName = '') {
   return {
     model: `models/${MODEL}`,
     inputAudioTranscription: {},
@@ -23,11 +26,12 @@ export function translationSetup(targetLanguageCode: string) {
     generationConfig: {
       responseModalities: ['AUDIO'],
       translationConfig: { targetLanguageCode, echoTargetLanguage: false },
+      ...(voiceName ? { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName } } } } : {}),
     },
   }
 }
 
-async function mintToken(apiKey: string, targetLanguageCode: string) {
+async function mintToken(apiKey: string, targetLanguageCode: string, voiceName: string) {
   const now = Date.now()
   const response = await fetch('https://generativelanguage.googleapis.com/v1beta/auth_tokens', {
     method: 'POST',
@@ -36,7 +40,7 @@ async function mintToken(apiKey: string, targetLanguageCode: string) {
       uses: 1,
       expireTime: new Date(now + TOKEN_MINUTES * 60_000).toISOString(),
       newSessionExpireTime: new Date(now + 2 * 60_000).toISOString(),
-      bidiGenerateContentSetup: translationSetup(targetLanguageCode),
+      bidiGenerateContentSetup: translationSetup(targetLanguageCode, voiceName),
     }),
     signal: AbortSignal.timeout(15_000),
   })
@@ -77,8 +81,9 @@ Deno.serve(async (req) => {
     if (!session || session.status !== 'active') return jsonResponse({ message: '場次已結束，無法開啟口譯。' }, 409)
 
     const targetLanguageCode = LANGUAGES[language]
-    const token = await mintToken(apiKey, targetLanguageCode)
-    return jsonResponse({ token, model: MODEL, language, targetLanguageCode, setup: translationSetup(targetLanguageCode) })
+    const voiceName = typeof input.voice === 'string' && PRESET_VOICES.has(input.voice) ? input.voice : ''
+    const token = await mintToken(apiKey, targetLanguageCode, voiceName)
+    return jsonResponse({ token, model: MODEL, language, targetLanguageCode, voice: voiceName || null, setup: translationSetup(targetLanguageCode, voiceName) })
   } catch (error) {
     console.error('gemini-translate-token failed', error instanceof Error ? error.message : error)
     return jsonResponse({ message: '無法建立口譯連線，請稍後再試。' }, 500)
