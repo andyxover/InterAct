@@ -27,10 +27,12 @@ function retryableStatus(status: number) {
 export function geminiModels(profile: AiProfile) {
   if (profile === 'deep') {
     const primary = Deno.env.get('GEMINI_DEEP_MODEL') || Deno.env.get('GEMINI_MODEL') || 'gemini-3.8-flash'
-    const fallback = Deno.env.get('GEMINI_DEEP_FALLBACK_MODEL') || Deno.env.get('GEMINI_FALLBACK_MODEL') || 'gemini-3.7-flash'
+    const fallback = Deno.env.get('GEMINI_DEEP_FALLBACK_MODEL') || Deno.env.get('GEMINI_FALLBACK_MODEL') || 'gemini-3.6-flash'
     // A third model, because capacity trouble tends to hit the newest two
     // together; the notes must still arrive.
-    const last = Deno.env.get('GEMINI_DEEP_LAST_MODEL') || 'gemini-3.6-flash'
+    // gemini-3.7-flash is not a fallback any more: since 8 Oct 2026 Google
+    // answers it with 3.8 itself. 3.5 Flash-Lite is a different model.
+    const last = Deno.env.get('GEMINI_DEEP_LAST_MODEL') || 'gemini-3.5-flash-lite'
     return [...new Set([primary, fallback, last])]
   }
 

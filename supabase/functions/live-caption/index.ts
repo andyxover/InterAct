@@ -7,12 +7,21 @@ declare const EdgeRuntime: { waitUntil(promise: Promise<unknown>): void }
 const MAX_AUDIO_BYTES = 2_000_000
 const MAX_CAPTION_CHARACTERS = 500
 
-function transcribeModel() {
-  return Deno.env.get('OPENAI_TRANSCRIBE_MODEL') || 'gpt-4o-mini-transcribe'
+// Newest first; each model's predecessor is the fallback if OpenAI refuses
+// the newer name (Dec 2026: gpt-transcribe replaced gpt-4o-mini-transcribe,
+// gpt-5.4-mini replaced gpt-4.1-nano for the caption translation).
+function transcribeModels() {
+  return [...new Set([Deno.env.get('OPENAI_TRANSCRIBE_MODEL') || 'gpt-transcribe', 'gpt-4o-mini-transcribe'])]
 }
 
-function translateModel() {
-  return Deno.env.get('OPENAI_TRANSLATE_MODEL') || 'gpt-4.1-nano'
+function translateModels() {
+  return [...new Set([Deno.env.get('OPENAI_TRANSLATE_MODEL') || 'gpt-5.4-mini', 'gpt-4.1-nano'])]
+}
+
+// The GPT-5 family takes no temperature; with reasoning off it answers as
+// fast as the old non-reasoning models.
+function samplingFor(model: string) {
+  return model.startsWith('gpt-5') ? { reasoning_effort: 'none' } : { temperature: 0 }
 }
 
 function base64ToBytes(value: string) {
@@ -23,32 +32,39 @@ function base64ToBytes(value: string) {
 }
 
 async function transcribe(apiKey: string, audio: Uint8Array) {
-  const form = new FormData()
-  form.append('file', new File([audio], 'segment.wav', { type: 'audio/wav' }))
-  form.append('model', transcribeModel())
-  form.append('response_format', 'json')
-
-  const response = await fetch('https://api.openai.com/v1/audio/transcriptions', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${apiKey}` },
-    body: form,
-    signal: AbortSignal.timeout(20_000),
-  })
-  if (!response.ok) throw new Error(`Transcription failed (${response.status}): ${(await response.text()).slice(0, 300)}`)
+  let response: Response | null = null
+  for (const model of transcribeModels()) {
+    const form = new FormData()
+    form.append('file', new File([audio], 'segment.wav', { type: 'audio/wav' }))
+    form.append('model', model)
+    form.append('response_format', 'json')
+    response = await fetch('https://api.openai.com/v1/audio/transcriptions', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${apiKey}` },
+      body: form,
+      signal: AbortSignal.timeout(20_000),
+    })
+    // A model OpenAI does not know (400/404) falls through to the next one.
+    if (response.ok || (response.status !== 400 && response.status !== 404)) break
+    console.error('transcribe model refused', model, response.status, (await response.text()).slice(0, 200))
+  }
+  if (!response?.ok) throw new Error(`Transcription failed (${response?.status}): ${(await response?.text())?.slice(0, 300)}`)
   const data = await response.json()
   return typeof data?.text === 'string' ? data.text.trim().slice(0, MAX_CAPTION_CHARACTERS) : ''
 }
 
 async function translate(apiKey: string, transcript: string) {
-  const response = await fetch('https://api.openai.com/v1/chat/completions', {
+  let response: Response | null = null
+  for (const model of translateModels()) {
+  response = await fetch('https://api.openai.com/v1/chat/completions', {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${apiKey}`,
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
-      model: translateModel(),
-      temperature: 0,
+      model,
+      ...samplingFor(model),
       response_format: {
         type: 'json_schema',
         json_schema: {
@@ -76,7 +92,10 @@ async function translate(apiKey: string, transcript: string) {
     }),
     signal: AbortSignal.timeout(15_000),
   })
-  if (!response.ok) throw new Error(`Translation failed (${response.status}): ${(await response.text()).slice(0, 300)}`)
+  if (response.ok || (response.status !== 400 && response.status !== 404)) break
+  console.error('translate model refused', model, response.status, (await response.text()).slice(0, 200))
+  }
+  if (!response?.ok) throw new Error(`Translation failed (${response?.status}): ${(await response?.text())?.slice(0, 300)}`)
   const data = await response.json()
   try {
     const parsed = JSON.parse(data?.choices?.[0]?.message?.content || '{}')

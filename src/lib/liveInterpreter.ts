@@ -4,8 +4,9 @@ import { requireSupabase } from './supabase'
 // The live interpreter: the presenter's voice, translated as speech while
 // they are still talking.
 //
-// One OpenAI translation session streams microphone audio up and translated
-// audio (24 kHz PCM) plus translated text back, phrase by phrase, about a
+// One translation session (Gemini 4 Live Translate, with OpenAI's
+// gpt-realtime-translate as the fallback) streams microphone audio up and
+// translated audio (24 kHz PCM) plus translated text back, phrase by phrase, about a
 // second behind the speaker. Where that audio goes is the presenter's choice:
 //
 //   device — an output on this machine. A SKAA transmitter, so every student
@@ -82,6 +83,8 @@ type Options = {
   steadyVoice?: string
   steadyModel?: SteadyModel
   tone?: string
+  /** Translation service; Gemini unless told otherwise. */
+  provider?: InterpreterProvider
   onStatus?: (status: InterpreterStatus) => void
   /** The translation so far, for a line on the presenter's screen. */
   onText?: (text: string) => void
@@ -167,18 +170,44 @@ function warmSpeech() {
   }).catch(() => null)
 }
 
-async function mintTranslationToken(sessionId: string, presenterToken: string, language: InterpreterLanguage) {
-  const { data, error } = await requireSupabase().functions.invoke('translate-token', {
+/**
+ * Which service translates. Gemini 4 Live Translate is the default: in a
+ * side-by-side test on classroom speech (5 Dec 2026) it kept numbers and
+ * names right and wrote Traditional Chinese, where OpenAI's model dropped
+ * the end of a phrase, garbled "(-3, 5)" and answered in Simplified Chinese.
+ * OpenAI's gpt-realtime-translate stays as the fallback when Gemini cannot
+ * be reached.
+ */
+export type InterpreterProvider = 'gemini' | 'openai'
+
+type Minted =
+  | { provider: 'openai'; token: string }
+  | { provider: 'gemini'; token: string; setup: unknown }
+
+async function mintTranslationToken(sessionId: string, presenterToken: string, language: InterpreterLanguage, provider: InterpreterProvider): Promise<Minted> {
+  const fn = provider === 'gemini' ? 'gemini-translate-token' : 'translate-token'
+  const { data, error } = await requireSupabase().functions.invoke(fn, {
     body: { sessionId, presenterToken, language },
   })
   if (error) throw new Error('無法建立口譯連線，請稍後再試。')
   if (typeof data?.token !== 'string' || !data.token) throw new Error(data?.message || '無法建立口譯連線。')
-  return data.token as string
+  if (provider === 'gemini') {
+    if (!data.setup) throw new Error('無法建立口譯連線。')
+    return { provider, token: data.token as string, setup: data.setup }
+  }
+  return { provider, token: data.token as string }
 }
 
+const GEMINI_INPUT_RATE = 16000
+const GEMINI_LIVE_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained'
+
 function downsampleTo24k(samples: Float32Array, sourceRate: number) {
-  if (sourceRate === SAMPLE_RATE) return samples
-  const ratio = sourceRate / SAMPLE_RATE
+  return downsample(samples, sourceRate, SAMPLE_RATE)
+}
+
+function downsample(samples: Float32Array, sourceRate: number, targetRate: number) {
+  if (sourceRate === targetRate) return samples
+  const ratio = sourceRate / targetRate
   const result = new Float32Array(Math.max(1, Math.floor(samples.length / ratio)))
   for (let index = 0; index < result.length; index += 1) {
     const start = Math.floor(index * ratio)
@@ -236,7 +265,7 @@ export async function listOutputDevices(): Promise<OutputDevice[]> {
 
 type SinkAudioContext = AudioContext & { setSinkId?: (sinkId: string) => Promise<void> }
 
-export async function startInterpreter({ sessionId, presenterToken, language, output, outputDeviceId = '', inputDeviceId = '', voice = 'adaptive', steadyVoice = 'marin', steadyModel = 'expressive', tone = '', onStatus, onText, onLevel, onActivity }: Options) {
+export async function startInterpreter({ sessionId, presenterToken, language, output, outputDeviceId = '', inputDeviceId = '', voice = 'adaptive', steadyVoice = 'marin', steadyModel = 'expressive', tone = '', provider = 'gemini', onStatus, onText, onLevel, onActivity }: Options) {
   const setStatus = (status: InterpreterStatus) => onStatus?.(status)
   setStatus({ state: 'connecting' })
   if (!navigator.mediaDevices?.getUserMedia) throw new Error('此環境不支援錄音，無法開啟口譯。')
@@ -278,6 +307,9 @@ export async function startInterpreter({ sessionId, presenterToken, language, ou
 
   let stopped = false
   let socket: WebSocket | null = null
+  // Gemini first; OpenAI only after Gemini has refused to connect.
+  let activeProvider: InterpreterProvider = provider
+  let socketReady = false
   let reconnectAttempts = 0
   let live = false
   let nextPlayAt = 0
@@ -309,7 +341,13 @@ export async function startInterpreter({ sessionId, presenterToken, language, ou
       silentWarned = true
       setStatus({ state: 'silent' })
     }
-    if (socket?.readyState !== WebSocket.OPEN) return
+    if (socket?.readyState !== WebSocket.OPEN || !socketReady) return
+    if (activeProvider === 'gemini') {
+      socket.send(JSON.stringify({
+        realtimeInput: { audio: { data: floatToPcm16Base64(downsample(samples, inCtx.sampleRate, GEMINI_INPUT_RATE)), mimeType: `audio/pcm;rate=${GEMINI_INPUT_RATE}` } },
+      }))
+      return
+    }
     socket.send(JSON.stringify({
       type: 'session.input_audio_buffer.append',
       audio: floatToPcm16Base64(downsampleTo24k(samples, inCtx.sampleRate)),
@@ -399,17 +437,68 @@ export async function startInterpreter({ sessionId, presenterToken, language, ou
 
   // --- The translation socket ---------------------------------------------
 
-  const connect = async () => {
-    if (stopped) return
-    const token = await mintTranslationToken(sessionId, presenterToken, language)
-    if (stopped) return
+  const takeAudio = (base64: string) => {
+    // In steady mode the model's own voice is not played; its text is.
+    if (!steady) play(base64)
+    else onActivity?.('translating')
+  }
+  const takeText = (delta: string) => {
+    text = (text + delta).slice(-KEEP_TEXT_CHARS)
+    onText?.(text)
+    if (steady) takeTranscript(delta)
+  }
+
+  // Gemini connections that closed before the session was set up. Two in a
+  // row and the interpreter moves to OpenAI for the rest of this run.
+  let geminiFailures = 0
+  // Google asked us to move (goAway): reconnect at once, not as a failure.
+  let movingOn = false
+
+  const openGemini = (minted: Extract<Minted, { provider: 'gemini' }>) => {
+    const nextSocket = new WebSocket(`${GEMINI_LIVE_URL}?access_token=${encodeURIComponent(minted.token)}`)
+    let setUp = false
+    nextSocket.onopen = () => nextSocket.send(JSON.stringify({ setup: minted.setup }))
+    nextSocket.onmessage = async (event) => {
+      try {
+        const raw = typeof event.data === 'string' ? event.data : await (event.data as Blob).text()
+        const data = JSON.parse(raw)
+        if (data.setupComplete) {
+          setUp = true
+          geminiFailures = 0
+          reconnectAttempts = 0
+          socketReady = true
+          live = true
+          refreshStatus()
+          announce()
+          return
+        }
+        if (data.goAway) {
+          movingOn = true
+          nextSocket.close()
+          return
+        }
+        const content = data.serverContent
+        if (!content) return
+        for (const part of content.modelTurn?.parts ?? []) {
+          if (typeof part?.inlineData?.data === 'string') takeAudio(part.inlineData.data)
+        }
+        if (typeof content.outputTranscription?.text === 'string') takeText(content.outputTranscription.text)
+      } catch {
+        // Malformed event; the next one resynchronises.
+      }
+    }
+    nextSocket.addEventListener('close', () => { if (!setUp && !stopped) geminiFailures += 1 })
+    return nextSocket
+  }
+
+  const openOpenAi = (minted: Extract<Minted, { provider: 'openai' }>) => {
     const nextSocket = new WebSocket('wss://api.openai.com/v1/realtime/translations?model=gpt-realtime-translate', [
       'realtime',
-      `openai-insecure-api-key.${token}`,
+      `openai-insecure-api-key.${minted.token}`,
     ])
-    socket = nextSocket
     nextSocket.onopen = () => {
       reconnectAttempts = 0
+      socketReady = true
       live = true
       nextSocket.send(JSON.stringify({ type: 'session.update', session: { audio: { output: { language } } } }))
       refreshStatus()
@@ -419,13 +508,9 @@ export async function startInterpreter({ sessionId, presenterToken, language, ou
       try {
         const data = JSON.parse(String(event.data))
         if (data.type === 'session.output_audio.delta' && typeof data.delta === 'string') {
-          // In steady mode the model's own voice is not played; its text is.
-          if (!steady) play(data.delta)
-          else onActivity?.('translating')
+          takeAudio(data.delta)
         } else if (data.type === 'session.output_transcript.delta' && typeof data.delta === 'string') {
-          text = (text + data.delta).slice(-KEEP_TEXT_CHARS)
-          onText?.(text)
-          if (steady) takeTranscript(data.delta)
+          takeText(data.delta)
         } else if (data.type === 'error') {
           setStatus({ state: 'error', message: String(data.error?.message || '口譯串流發生錯誤。') })
         }
@@ -433,9 +518,39 @@ export async function startInterpreter({ sessionId, presenterToken, language, ou
         // Malformed event; the next one resynchronises.
       }
     }
-    nextSocket.onclose = () => {
+    return nextSocket
+  }
+
+  const mint = async () => {
+    if (activeProvider === 'gemini' && geminiFailures >= 2) activeProvider = 'openai'
+    if (activeProvider === 'gemini') {
+      try {
+        return await mintTranslationToken(sessionId, presenterToken, language, 'gemini')
+      } catch {
+        activeProvider = 'openai'
+      }
+    }
+    return mintTranslationToken(sessionId, presenterToken, language, 'openai')
+  }
+
+  const connect = async () => {
+    if (stopped) return
+    const minted = await mint()
+    if (stopped) return
+    socketReady = false
+    const nextSocket = minted.provider === 'gemini' ? openGemini(minted) : openOpenAi(minted)
+    socket = nextSocket
+    nextSocket.addEventListener('close', () => {
       live = false
+      socketReady = false
       if (stopped || socket !== nextSocket) return
+      if (movingOn) {
+        movingOn = false
+        connect().catch((caught: unknown) => {
+          setStatus({ state: 'error', message: caught instanceof Error ? caught.message : '口譯連線中斷。' })
+        })
+        return
+      }
       reconnectAttempts += 1
       if (reconnectAttempts > MAX_RECONNECT_ATTEMPTS) {
         setStatus({ state: 'error', message: '口譯連線中斷，請關閉口譯後再重新開啟。' })
@@ -448,7 +563,7 @@ export async function startInterpreter({ sessionId, presenterToken, language, ou
           setStatus({ state: 'error', message: caught instanceof Error ? caught.message : '口譯連線中斷。' })
         })
       }, Math.min(8000, 500 * 2 ** reconnectAttempts))
-    }
+    })
   }
 
   // --- Phones, over WebRTC -------------------------------------------------
@@ -555,7 +670,7 @@ export async function startInterpreter({ sessionId, presenterToken, language, ou
     void inCtx.close()
     const current = socket
     socket = null
-    if (current?.readyState === WebSocket.OPEN) current.send(JSON.stringify({ type: 'session.close' }))
+    if (current?.readyState === WebSocket.OPEN && activeProvider === 'openai') current.send(JSON.stringify({ type: 'session.close' }))
     current?.close()
     void outCtx.close()
   }

@@ -35,3 +35,6 @@ verify_jwt = false
 
 [functions.interp-tts]
 verify_jwt = false
+
+[functions.gemini-translate-token]
+verify_jwt = false
