@@ -21,6 +21,8 @@ import { startCaptionRecorder } from '../lib/liveCaptions'
 import type { CaptionStatus } from '../lib/liveCaptions'
 import { listInputDevices, listOutputDevices, startInterpreter } from '../lib/liveInterpreter'
 import type { InputDevice, InterpreterLanguage, InterpreterOutput, InterpreterStatus, InterpreterVoice, OutputDevice } from '../lib/liveInterpreter'
+import { announceFeatures, FEATURES_HEARTBEAT_MS } from '../lib/liveFeatures'
+import { onLiveEvent } from '../lib/liveChannel'
 import { getPresenterToken } from '../lib/presenterAuth'
 import { endManagedSession } from '../lib/presenterSessions'
 import { isBuzzerPending } from '../lib/buzzer'
@@ -87,7 +89,7 @@ export function PresenterPage() {
   const [interpreterOn, setInterpreterOn] = useState(false)
   const [interpreterStatus, setInterpreterStatus] = useState<InterpreterStatus>({ state: 'off' })
   const [interpreterLanguage, setInterpreterLanguage] = useState<InterpreterLanguage>(() => (localStorage.getItem('interact_interp_lang') === 'zh' ? 'zh' : 'en'))
-  const [interpreterOutput, setInterpreterOutput] = useState<InterpreterOutput>(() => { const v = localStorage.getItem('interact_interp_mode'); return v === 'phones' || v === 'both' ? v : 'device' })
+  const [interpreterOutput, setInterpreterOutput] = useState<InterpreterOutput>(() => { const v = localStorage.getItem('interact_interp_mode'); return v === 'device' || v === 'both' ? v : 'phones' })
   const [interpreterOutputId, setInterpreterOutputId] = useState(() => localStorage.getItem('interact_interp_output') || '')
   const [interpreterOutputs, setInterpreterOutputs] = useState<OutputDevice[]>([])
   // The microphone both pipelines listen to. Remembered on this machine; a
@@ -277,6 +279,20 @@ export function PresenterPage() {
     }
     // A microphone change restarts captions on purpose.
   }, [captionsOn, inputDeviceId, refreshInterpreterOutputs, sessionId])
+
+  // Tell listeners' phones whether captions are running, so their transcript
+  // button appears only when there is something to read.
+  const captionsLive = captionsOn && captionStatus.state !== 'error'
+  useEffect(() => {
+    if (!isSupabaseConfigured || !sessionId) return
+    announceFeatures(sessionId, captionsLive)
+    const offHello = onLiveEvent(sessionId, 'features-hello', () => announceFeatures(sessionId, captionsLive))
+    const heartbeat = captionsLive ? window.setInterval(() => announceFeatures(sessionId, true), FEATURES_HEARTBEAT_MS) : 0
+    return () => {
+      offHello()
+      window.clearInterval(heartbeat)
+    }
+  }, [captionsLive, sessionId])
 
   const fallbackJoinUrl = useMemo(
     () => buildJoinUrl(session?.code || sessionId),
@@ -1050,6 +1066,9 @@ export function PresenterPage() {
             joinUrl={joinUrl}
             onClose={window.interactDesktop ? () => setCloseConfirmOpen(true) : undefined}
             onMinimize={window.interactDesktop ? () => window.interactDesktop?.minimize() : undefined}
+            controlsOpen={controlsOpen}
+            liveLabels={[captionsOn ? '字幕' : '', interpreterOn ? '口譯' : ''].filter(Boolean)}
+            onToggleControls={() => setControlsOpen((current) => !current)}
             qrInteractionProps={{
               onDoubleClick: (event) => {
                 event.preventDefault()

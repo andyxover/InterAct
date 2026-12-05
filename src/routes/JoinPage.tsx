@@ -3,7 +3,6 @@ import type { FormEvent } from 'react'
 import { ArrowRight, UserRound, Waves } from 'lucide-react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { SetupNotice } from '../components/SetupNotice'
-import { StudentSocialLinks } from '../components/StudentSocialLinks'
 import { ParticipantLanguageSwitcher } from '../components/ParticipantLanguageSwitcher'
 import { getDeviceId } from '../lib/device'
 import { isSupabaseConfigured, requireSupabase } from '../lib/supabase'
@@ -106,7 +105,6 @@ export function JoinPage() {
       <main className="participant-page participant-ended-page">
         <ParticipantLanguageSwitcher locale={locale} onChange={changeLocale} />
         <SetupNotice />
-        <StudentSocialLinks />
         <section className="participant-ended-hero">
           <span className="participant-ended-icon"><Waves size={34} /></span>
           <h1>{participantText(locale, 'sessionGoneTitle')}</h1>
@@ -120,7 +118,6 @@ export function JoinPage() {
     <main className="center-page">
       <ParticipantLanguageSwitcher locale={locale} onChange={changeLocale} />
       <SetupNotice />
-      <StudentSocialLinks />
       <form autoComplete="off" className="panel form-panel" onSubmit={join}>
         <span className="form-heading-icon"><UserRound size={24} /></span>
         <h1>{locale === 'en' ? `Join ${session?.title || 'session'}` : `加入${session?.title || '場次'}`}</h1>

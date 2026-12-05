@@ -1911,65 +1911,18 @@ h2 {
 }
 
 .participant-page {
+  align-content: start;
   display: grid;
   gap: 18px;
   margin: 0 auto;
   max-width: 720px;
   padding-top: 32px;
+  /* Room for the floating listen and language buttons. */
+  padding-bottom: calc(84px + env(safe-area-inset-bottom, 0px));
 }
 @media (max-width: 560px) {
 }
 
-.student-social-links {
-  align-items: center;
-  display: flex;
-  gap: 8px;
-  position: fixed;
-  right: 14px;
-  top: 14px;
-  z-index: 30;
-}
-
-.student-social-link {
-  align-items: center;
-  background: rgb(255 255 255 / 92%);
-  border: 1px solid var(--border);
-  border-radius: 50%;
-  box-shadow: var(--shadow-sm);
-  display: inline-flex;
-  height: 38px;
-  justify-content: center;
-  transition: box-shadow 160ms ease, transform 160ms ease;
-  width: 38px;
-}
-
-.student-social-link:hover {
-  box-shadow: var(--shadow-md);
-  transform: translateY(-1px);
-}
-
-.student-social-link:focus-visible {
-  outline: 3px solid var(--focus-ring);
-  outline-offset: 2px;
-}
-
-.student-social-link svg {
-  fill: currentColor;
-  height: 22px;
-  width: 22px;
-}
-
-.student-social-link.facebook {
-  color: #1877f2;
-}
-
-.student-social-link.youtube {
-  color: #f00;
-}
-
-.student-social-link .youtube-play {
-  fill: #fff;
-}
 .participant-header {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -3481,11 +3434,6 @@ h2 {
     flex: 1 1 150px;
   }
 
-  .student-social-links {
-    right: 12px;
-    top: 12px;
-  }
-
   .stage {
     min-height: 54svh;
   }
@@ -3598,12 +3546,19 @@ h2 {
 }
 
 .caption-display-option {
+  min-height: 0;
   padding: 4px 10px;
   border: 1px solid rgba(99, 102, 241, 0.35);
   border-radius: 999px;
-  background: transparent;
+  background: var(--surface);
+  color: var(--primary-dark);
   font-size: 12px;
   cursor: pointer;
+}
+
+.caption-display-option:hover:not(.is-active) {
+  background: var(--primary-soft);
+  color: var(--primary-dark);
 }
 
 .caption-display-option.is-active {
@@ -3665,12 +3620,20 @@ h2 {
     0 2px 10px rgba(0, 0, 0, 0.85);
 }
 
-/* Live interpretation toggle (participant) */
-.interpretation-toggle {
+/* Listener dock: transcript and listen buttons, shown only while live */
+.listen-dock {
   position: fixed;
   left: 14px;
-  bottom: 14px;
+  bottom: calc(14px + env(safe-area-inset-bottom, 0px));
   z-index: 70;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+/* Live interpretation toggle (participant) */
+.interpretation-toggle {
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -3704,12 +3667,8 @@ h2 {
 .participant-caption-sm .caption-primary { font-size: 14px; }
 .participant-caption-lg .caption-primary { font-size: 21px; }
 
-/* Transcript toggle button (stacked above the interpreter toggle) */
+/* Transcript toggle button (in the listener dock) */
 .transcript-toggle {
-  position: fixed;
-  left: 14px;
-  bottom: 62px;
-  z-index: 70;
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -3917,3 +3876,118 @@ h2 {
 .voice-tone-presets { display: flex; flex-wrap: wrap; gap: 6px; }
 .voice-tone-input { width: 100%; min-height: 48px; resize: vertical; font: inherit; font-size: 13px; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; }
 @media (prefers-reduced-motion: reduce) { .mic-meter-bars i, .mic-meter-stage { transition: none; } }
+
+/* Presenter panel: one card per language feature, details folded away. */
+.feature-card {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+.feature-card.is-on {
+  border-color: rgb(91 92 226 / 45%);
+  background: var(--primary-soft);
+}
+.feature-switch {
+  min-height: 0;
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 4px 2px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  box-shadow: none;
+}
+.feature-switch:hover:not(:disabled) { background: transparent; }
+.feature-switch svg { color: var(--muted); }
+.feature-switch.is-active svg { color: var(--primary); }
+.feature-switch-text { display: grid; gap: 2px; min-width: 0; }
+.feature-switch-text strong { font-size: 14px; }
+.feature-switch-text small { color: var(--muted); font-size: 12px; font-weight: 500; line-height: 1.35; }
+.feature-switch b {
+  min-width: 44px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--track);
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+}
+.feature-switch.is-active b { background: var(--primary); color: #fff; }
+.feature-card .caption-status,
+.feature-card .caption-display-row,
+.feature-card .caption-hint,
+.feature-card .caption-vocab-row { margin-top: 0; }
+
+.control-more {
+  border-top: 1px dashed var(--border-strong);
+  padding-top: 6px;
+}
+.control-more > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  list-style: none;
+  padding: 2px 0;
+}
+.control-more > summary::-webkit-details-marker { display: none; }
+.control-more > summary::before { content: '▸ '; }
+.control-more[open] > summary::before { content: '▾ '; }
+.control-more[open] { display: grid; gap: 8px; }
+
+.mic-row { margin-top: 0; }
+
+.stop-question-banner { width: 100%; }
+
+/* QR panel footer: join link and the control-panel button. */
+.qr-footer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.qr-footer .join-url {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.qr-controls-button {
+  position: relative;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  min-height: 0;
+  padding: 0;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--primary);
+}
+.qr-controls-button.is-open,
+.qr-controls-button:hover:not(:disabled) {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+}
+.qr-live-dot {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 9px;
+  height: 9px;
+  border: 2px solid var(--surface);
+  border-radius: 50%;
+  background: var(--success);
+}

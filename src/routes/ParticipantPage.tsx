@@ -14,7 +14,6 @@ import { ExitTicketForm } from '../components/ExitTicketForm'
 import { LotteryOverlay } from '../components/LotteryOverlay'
 import { SharedContentPanel } from '../components/SharedContentPanel'
 import { SetupNotice } from '../components/SetupNotice'
-import { StudentSocialLinks } from '../components/StudentSocialLinks'
 import { ParticipantLanguageSwitcher } from '../components/ParticipantLanguageSwitcher'
 import { isBuzzerAccepting } from '../lib/buzzer'
 import {
@@ -27,6 +26,7 @@ import {
 import { isSupabaseConfigured, requireSupabase } from '../lib/supabase'
 import { sessionDb, subscribeSessionChanges } from '../lib/sessionDb'
 import { useSessionPresence } from '../lib/useSessionPresence'
+import { useLiveFeatures } from '../lib/liveFeatures'
 import { participantLocaleFromStorage, participantText } from '../lib/participantI18n'
 import type { ParticipantLocale } from '../lib/participantI18n'
 import type { AiSummary, Answer, AudioResponse, BuzzerSessionEvent, ExitTicket, LotterySessionEvent, Participant, ParticipantQuizData, Question, Screenshot, Session, SessionAnalysis, SessionEvent, SharedContent } from '../types'
@@ -80,6 +80,7 @@ export function ParticipantPage() {
   const navigate = useNavigate()
   const location = useLocation()
   useSessionPresence(sessionId, session?.status === 'active' ? participant : null)
+  const live = useLiveFeatures(session?.status === 'active' ? sessionId : '')
   const localizedSummary = locale === 'en' ? sessionSummary?.translations?.en || sessionSummary : sessionSummary
   const participantName = participant?.name || localStorage.getItem(`interact_name_${sessionId}`) || ''
 
@@ -488,7 +489,6 @@ export function ParticipantPage() {
       <main className="participant-page participant-ended-page">
         <ParticipantLanguageSwitcher locale={locale} onChange={changeLocale} />
         <SetupNotice />
-        <StudentSocialLinks />
         <section className="participant-ended-hero">
           <span className="participant-ended-icon"><PartyPopper size={34} /></span>
           <p className="eyebrow">{participantText(locale, 'courseEnded')}</p>
@@ -579,7 +579,6 @@ export function ParticipantPage() {
     <main className="participant-page">
       <ParticipantLanguageSwitcher locale={locale} onChange={changeLocale} />
       <SetupNotice />
-      <StudentSocialLinks />
       <header className="participant-header">
         <h1>
           <strong>{participant?.name || participantText(locale, 'attendee')}</strong>{locale === 'en' ? participantText(locale, 'welcome') : `，${participantText(locale, 'welcome')}`}{session?.title || participantText(locale, 'session')}
@@ -627,26 +626,29 @@ export function ParticipantPage() {
         screenshots={historyScreenshots}
         onLoadDetails={loadHistoryDetails}
       />
-      <form className="panel message-form" onSubmit={sendMessage}>
-        <label>
-          {participantText(locale, 'sendFeedback')}
-          <textarea
-            value={message}
-            maxLength={MESSAGE_MAX_RAW_CHARACTERS}
-            onChange={(event) => {
-              setMessage(event.target.value)
-              if (error) setError('')
-            }}
-            placeholder={participantText(locale, 'messagePlaceholder')}
-          />
-        </label>
-        <p className={`message-limit${message && !messageFitsLimit(message) ? ' over-limit' : ''}`}>
-          {participantText(locale, 'limit')}
-          {message && ` · ${participantText(locale, 'used')} ${Math.ceil(messageUsage(message).units)}/${MESSAGE_MAX_CJK_CHARACTERS}`}
-        </p>
-        {error && <p className="error">{error}</p>}
-        <button disabled={!message.trim() || !messageFitsLimit(message)} type="submit"><Send size={18} />{participantText(locale, 'send')}</button>
-      </form>
+      {session?.danmaku_enabled && (
+        <form className="panel message-form" onSubmit={sendMessage}>
+          <label>
+            {participantText(locale, 'sendFeedback')}
+            <textarea
+              value={message}
+              maxLength={MESSAGE_MAX_RAW_CHARACTERS}
+              onChange={(event) => {
+                setMessage(event.target.value)
+                if (error) setError('')
+              }}
+              placeholder={participantText(locale, 'messagePlaceholder')}
+            />
+          </label>
+          {message && (
+            <p className={`message-limit${!messageFitsLimit(message) ? ' over-limit' : ''}`}>
+              {participantText(locale, 'limit')} · {participantText(locale, 'used')} {Math.ceil(messageUsage(message).units)}/{MESSAGE_MAX_CJK_CHARACTERS}
+            </p>
+          )}
+          {error && <p className="error">{error}</p>}
+          <button disabled={!message.trim() || !messageFitsLimit(message)} type="submit"><Send size={18} />{participantText(locale, 'send')}</button>
+        </form>
+      )}
       <LotteryOverlay event={lotteryEvent} participantId={participant?.id} />
       <BuzzerOverlay
         busy={buzzerBusy}
@@ -655,14 +657,19 @@ export function ParticipantPage() {
         onBuzz={claimBuzzer}
       />
       <CaptionBar mode={locale} sessionId={sessionId} />
-      <TranscriptPanel locale={locale} sessionId={sessionId} />
-      {participant && participantToken && (
-        <InterpretationPlayer
-          locale={locale}
-          participantId={participant.id}
-          participantToken={participantToken}
-          sessionId={sessionId}
-        />
+      {(live.captions || live.interpreterLanguage) && (
+        <div className="listen-dock">
+          {live.captions && <TranscriptPanel locale={locale} sessionId={sessionId} />}
+          {participant && live.interpreterLanguage && (
+            <InterpretationPlayer
+              key={live.interpreterLanguage}
+              language={live.interpreterLanguage}
+              locale={locale}
+              participantId={participant.id}
+              sessionId={sessionId}
+            />
+          )}
+        </div>
       )}
     </main>
   )

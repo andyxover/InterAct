@@ -1,17 +1,10 @@
 import { Headphones, Radio, VolumeX } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { onLiveEvent, sendLive, subscribeLiveFinals } from '../lib/liveChannel'
-import { isSupabaseConfigured, requireSupabase } from '../lib/supabase'
+import { onLiveEvent, sendLive } from '../lib/liveChannel'
+import { isSupabaseConfigured } from '../lib/supabase'
 import { participantText } from '../lib/participantI18n'
 import type { ParticipantLocale } from '../lib/participantI18n'
-import type { Caption } from '../types'
 
-// Lines older than this are not worth hearing: the class has moved on.
-const MAX_CAPTION_AGE_MS = 20_000
-// With this many lines waiting, playback speeds up to catch the speaker.
-const CATCH_UP_QUEUE = 2
-const CATCH_UP_RATE = 1.25
-const MAX_QUEUE = 3
 // The presenter announces every 8 s; three misses with no connection up means it is gone.
 const STATE_STALE_MS = 26_000
 const TICK_MS = 3_000
@@ -20,8 +13,6 @@ const OFFER_TIMEOUT_MS = 10_000
 // "disconnected" is often a phone changing access points; wait before giving up.
 const DISCONNECT_GRACE_MS = 5_000
 const ICE_SERVERS = [{ urls: 'stun:stun.l.google.com:19302' }]
-
-type QueueItem = { url: string; createdAt: number }
 
 // The element that plays the live stream lives in the page, hidden: an
 // element that is only held in a variable is fair game for garbage collection
@@ -64,108 +55,26 @@ function silentWavUrl() {
 type Props = {
   sessionId: string
   participantId: string
-  participantToken: string
   locale: ParticipantLocale
+  /** The language the presenter's interpreter is speaking ('en' or 'zh'). */
+  language: string
 }
 
 /**
- * Spoken translation for a listener whose language the presenter is not
- * speaking. Two sources, chosen automatically:
+ * The presenter's live interpreter, streamed to this phone over WebRTC. The
+ * page shows this button only while the presenter is sending the interpreter
+ * to phones, and it plays whatever language the presenter chose: the
+ * listener's own interface language does not change what is being spoken.
  *
- *   live — when the presenter is broadcasting the interpreter to phones, a
- *          WebRTC audio stream straight from their laptop: continuous, about
- *          a second behind the speaker.
- *   captions — otherwise, each finished caption fetched as audio (synthesised
- *          the moment it was stored) and played in order.
- *
- * A line the browser refuses to play (autoplay lock after a lock-screen, a
- * Bluetooth switch) shows "tap to resume" on the button instead of vanishing,
- * and a caption backlog plays faster rather than falling ever further behind.
+ * A stream the browser refuses to play (autoplay lock after a lock-screen, a
+ * Bluetooth switch) shows "tap to resume" on the button instead of going quiet.
  */
-export function InterpretationPlayer({ sessionId, participantId, participantToken, locale }: Props) {
+export function InterpretationPlayer({ sessionId, participantId, locale, language }: Props) {
   const [enabled, setEnabled] = useState(false)
   const [blocked, setBlocked] = useState(false)
-  const [speaking, setSpeaking] = useState(false)
   const [liveStream, setLiveStream] = useState(false)
   const [reconnecting, setReconnecting] = useState(false)
-  const audioRef = useRef<HTMLAudioElement | null>(null)
   const liveAudioRef = useRef<HTMLAudioElement | null>(null)
-  const queueRef = useRef<QueueItem[]>([])
-  const playingRef = useRef(false)
-  const liveRef = useRef(false)
-  const localeRef = useRef(locale)
-  localeRef.current = locale
-
-  // --- Spoken captions ------------------------------------------------------
-  useEffect(() => {
-    if (!enabled || !isSupabaseConfigured || !sessionId) return
-    const supabase = requireSupabase()
-
-    const playNext = () => {
-      const audio = audioRef.current
-      while (queueRef.current.length && Date.now() - queueRef.current[0].createdAt > MAX_CAPTION_AGE_MS) queueRef.current.shift()
-      const next = queueRef.current.shift()
-      if (!audio || !next) {
-        playingRef.current = false
-        setSpeaking(false)
-        return
-      }
-      playingRef.current = true
-      setSpeaking(true)
-      audio.src = next.url
-      audio.playbackRate = queueRef.current.length >= CATCH_UP_QUEUE ? CATCH_UP_RATE : 1
-      audio.onended = playNext
-      audio.onerror = playNext
-      void audio.play().then(() => setBlocked(false)).catch((caught: unknown) => {
-        const name = caught instanceof Error ? caught.name : ''
-        if (name === 'NotAllowedError') {
-          queueRef.current.unshift(next)
-          playingRef.current = false
-          setSpeaking(false)
-          setBlocked(true)
-          return
-        }
-        playNext()
-      })
-    }
-
-    const speakCaption = async (caption: Caption) => {
-      // The live stream already carries this sentence.
-      if (liveRef.current) return
-      const wantedLang = localeRef.current === 'en' ? 'en' : 'zh'
-      if (caption.original_lang === wantedLang) return
-      const text = wantedLang === 'en' ? caption.text_en : caption.text_zh
-      if (!text) return
-      const createdAt = Date.parse(caption.created_at) || Date.now()
-      if (Date.now() - createdAt > MAX_CAPTION_AGE_MS) return
-      try {
-        const { data, error } = await supabase.functions.invoke('caption-tts', {
-          body: { sessionId, participantId, participantToken, captionId: caption.id, lang: wantedLang },
-        })
-        if (error || typeof data?.url !== 'string' || liveRef.current) return
-        queueRef.current.push({ url: data.url, createdAt })
-        while (queueRef.current.length > MAX_QUEUE) queueRef.current.shift()
-        if (!playingRef.current) playNext()
-      } catch {
-        // Skip this line; the next caption gets a fresh attempt.
-      }
-    }
-
-    const unsubscribe = subscribeLiveFinals(sessionId, (caption) => { void speakCaption(caption) })
-
-    return () => {
-      queueRef.current = []
-      playingRef.current = false
-      setSpeaking(false)
-      const audio = audioRef.current
-      if (audio) {
-        audio.onended = null
-        audio.onerror = null
-        audio.pause()
-      }
-      unsubscribe()
-    }
-  }, [enabled, participantId, participantToken, sessionId])
 
   // --- The live stream from the presenter -----------------------------------
   //
@@ -177,7 +86,7 @@ export function InterpretationPlayer({ sessionId, participantId, participantToke
   // announcement never cuts a working stream.
   useEffect(() => {
     if (!enabled || !isSupabaseConfigured || !sessionId) return
-    const wantedLang = localeRef.current === 'en' ? 'en' : 'zh'
+    const wantedLang = language
     let pc: RTCPeerConnection | null = null
     let phase: 'idle' | 'offered' | 'connected' = 'idle'
     let offeredAt = 0
@@ -189,16 +98,8 @@ export function InterpretationPlayer({ sessionId, participantId, participantToke
     let closed = false
 
     const setLive = (on: boolean) => {
-      liveRef.current = on
       setLiveStream(on)
-      if (on) {
-        // Drop any queued caption audio: the stream is the voice now.
-        queueRef.current = []
-        audioRef.current?.pause()
-        playingRef.current = false
-        setSpeaking(false)
-        setReconnecting(false)
-      }
+      if (on) setReconnecting(false)
     }
 
     const scheduleRetry = () => {
@@ -227,7 +128,7 @@ export function InterpretationPlayer({ sessionId, participantId, participantToke
       }
       const el = liveAudioRef.current
       if (el && el.srcObject) { el.pause(); el.srcObject = null; el.removeAttribute('src') }
-      if (liveRef.current) setLive(false)
+      setLive(false)
       if (retry && !closed) {
         setReconnecting(true)
         scheduleRetry()
@@ -368,46 +269,28 @@ export function InterpretationPlayer({ sessionId, participantId, participantToke
       drop(false)
       setReconnecting(false)
     }
-  }, [enabled, participantId, sessionId])
+  }, [enabled, language, participantId, sessionId])
 
   function unlock() {
-    if (!audioRef.current) audioRef.current = new Audio()
-    const audio = audioRef.current
-    const url = silentWavUrl()
-    audio.src = url
-    void audio.play().catch(() => null)
+    // A short silent sound played inside the tap unlocks the element for the
+    // stream that arrives later (mobile autoplay rules).
     if (!liveAudioRef.current) liveAudioRef.current = liveAudioElement()
     const liveEl = liveAudioRef.current
-    if (!liveEl.srcObject) {
-      liveEl.src = url
-      void liveEl.play().catch(() => null)
-      // Once the tap has done its job the sound's URL is revoked; leave no
-      // stale src behind for the element to fall back to later.
-      window.setTimeout(() => { if (!liveEl.srcObject) liveEl.removeAttribute('src') }, 2500)
-    }
-    window.setTimeout(() => URL.revokeObjectURL(url), 3000)
+    if (liveEl.srcObject) return
+    const url = silentWavUrl()
+    liveEl.src = url
+    void liveEl.play().catch(() => null)
+    window.setTimeout(() => {
+      if (!liveEl.srcObject) liveEl.removeAttribute('src')
+      URL.revokeObjectURL(url)
+    }, 2500)
   }
 
   function toggle() {
     if (blocked && enabled) {
-      unlock()
       setBlocked(false)
       const liveEl = liveAudioRef.current
-      if (liveEl?.srcObject) {
-        void liveEl.play().then(() => setLive(true)).catch(() => null)
-        return
-      }
-      const audio = audioRef.current
-      const next = queueRef.current.shift()
-      if (audio && next) {
-        playingRef.current = true
-        setSpeaking(true)
-        audio.src = next.url
-        const done = () => { playingRef.current = false; setSpeaking(false) }
-        audio.onended = done
-        audio.onerror = done
-        void audio.play().catch(() => { playingRef.current = false; setSpeaking(false) })
-      }
+      if (liveEl?.srcObject) void liveEl.play().then(() => setLiveStream(true)).catch(() => setBlocked(true))
       return
     }
     if (!enabled) unlock()
@@ -415,23 +298,21 @@ export function InterpretationPlayer({ sessionId, participantId, participantToke
     setEnabled((current) => !current)
   }
 
-  function setLive(on: boolean) {
-    liveRef.current = on
-    setLiveStream(on)
-  }
-
+  const languageName = participantText(locale, language === 'en' ? 'english' : 'chinese')
   const label = blocked
     ? participantText(locale, 'interpretationBlocked')
-    : liveStream
-      ? participantText(locale, 'interpretationLive')
-      : reconnecting
-        ? participantText(locale, 'interpretationReconnecting')
-        : participantText(locale, 'interpretation')
+    : !enabled
+      ? `${participantText(locale, 'interpretation')} · ${languageName}`
+      : liveStream
+        ? participantText(locale, 'interpretationLive')
+        : reconnecting
+          ? participantText(locale, 'interpretationReconnecting')
+          : participantText(locale, 'interpretationConnecting')
 
   return (
     <button
       aria-pressed={enabled}
-      className={`interpretation-toggle${enabled ? ' is-active' : ''}${blocked ? ' is-blocked' : ''}${speaking || liveStream ? ' is-speaking' : ''}${liveStream ? ' is-live' : ''}${reconnecting && !liveStream ? ' is-reconnecting' : ''}`}
+      className={`listen-button interpretation-toggle${enabled ? ' is-active' : ''}${blocked ? ' is-blocked' : ''}${liveStream ? ' is-speaking is-live' : ''}${reconnecting && !liveStream ? ' is-reconnecting' : ''}`}
       title={participantText(locale, 'interpretationHint')}
       type="button"
       onClick={toggle}

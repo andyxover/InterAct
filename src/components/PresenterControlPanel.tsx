@@ -1,5 +1,5 @@
 import type { CaptionStatus } from '../lib/liveCaptions'
-import { BellRing, Captions, CaptionsOff, Cloud, Dice5, DoorOpen, Eye, EyeOff, Headphones, MessageSquare, Mic, MonitorUp, RefreshCw, Send, Shapes, Sparkles, Square, Users } from 'lucide-react'
+import { BellRing, Captions, CaptionsOff, Cloud, Dice5, DoorOpen, Eye, EyeOff, Headphones, Languages, MessageSquare, Mic, MonitorUp, RefreshCw, Send, Shapes, Sparkles, Square, Users } from 'lucide-react'
 import type { InputDevice, InterpreterLanguage, InterpreterOutput, InterpreterStatus, InterpreterVoice, OutputDevice } from '../lib/liveInterpreter'
 import type { Session } from '../types'
 import { MicMeter } from './MicMeter'
@@ -157,6 +157,9 @@ export function PresenterControlPanel({
   onGenerateExitTicket,
   onEndClass,
 }: Props) {
+  const interpreterLive = interpreterEnabled && interpreterStatus.state === 'live'
+  const outputLabel = interpreterOutputs.find((d) => d.deviceId === interpreterOutputId)?.label ?? '系統預設輸出'
+
   return (
     <section className="panel control-panel">
       <div className="metric-row">
@@ -188,315 +191,289 @@ export function PresenterControlPanel({
         </div>
       </div>
 
+      {session.current_question_id && (
+        <button className="stop-question-button stop-question-banner" type="button" onClick={onStopQuestion} disabled={busy}>
+          <Square size={16} />
+          停止作答
+        </button>
+      )}
+
       <div className="control-section">
-        <p className="control-section-label"><Eye size={15} />課堂設定</p>
+        <p className="control-section-label"><Languages size={15} />語言</p>
+
+        <div className={`feature-card${captionsEnabled ? ' is-on' : ''}`}>
+          <button
+            aria-pressed={captionsEnabled}
+            className={`feature-switch${captionsEnabled ? ' is-active' : ''}`}
+            type="button"
+            onClick={onToggleCaptions}
+            disabled={busy}
+          >
+            {captionsEnabled ? <Captions size={17} /> : <CaptionsOff size={17} />}
+            <span className="feature-switch-text">
+              <strong>字幕</strong>
+              <small>中英字幕上大螢幕，學員手機可看逐字稿</small>
+            </span>
+            <b>{captionsEnabled ? '開啟' : '關閉'}</b>
+          </button>
+          {(captionsEnabled || captionStatus.state === 'error') && (
+            <p className={`caption-status caption-status-${captionStatus.state}`} role="status">
+              <span className="caption-status-dot" aria-hidden="true" />
+              {captionStatus.state === 'connecting' && '連線中…'}
+              {captionStatus.state === 'live' && '字幕直播中'}
+              {captionStatus.state === 'reconnecting' && `重新連線中（第 ${captionStatus.attempt} 次）…`}
+              {captionStatus.state === 'silent' && '沒有收到聲音，請檢查麥克風'}
+              {captionStatus.state === 'error' && `字幕發生問題：${captionStatus.message}`}
+              {captionStatus.state === 'off' && '字幕已關閉'}
+            </p>
+          )}
+          {captionsEnabled && (
+            <>
+              <MicMeter level={captionLevel} activity={captionActivity} stages={['hearing', 'transcribing', 'translating']} />
+              <details className="control-more">
+                <summary>字幕外觀與關鍵詞</summary>
+                <ChoiceRow label="語言" options={CAPTION_DISPLAY_OPTIONS} value={captionDisplay} onChange={onChangeCaptionDisplay} />
+                <ChoiceRow label="大小" options={CAPTION_SIZE_OPTIONS} value={captionSize} onChange={onChangeCaptionSize} />
+                <ChoiceRow label="樣式" options={CAPTION_STYLE_OPTIONS} value={captionStyle} onChange={onChangeCaptionStyle} />
+                <label className="caption-vocab-row">
+                  <span className="caption-display-label">關鍵詞</span>
+                  <input
+                    className="caption-vocab-input"
+                    maxLength={600}
+                    placeholder="專有名詞，逗號分隔；下次開字幕生效"
+                    type="text"
+                    value={captionVocabulary}
+                    onChange={(event) => onChangeCaptionVocabulary(event.target.value)}
+                  />
+                </label>
+              </details>
+            </>
+          )}
+        </div>
+
+        <div className={`feature-card${interpreterEnabled ? ' is-on' : ''}`}>
+          <button
+            aria-pressed={interpreterEnabled}
+            className={`feature-switch${interpreterEnabled ? ' is-active' : ''}`}
+            type="button"
+            onClick={onToggleInterpreter}
+            disabled={busy}
+          >
+            <Headphones size={17} />
+            <span className="feature-switch-text">
+              <strong>即時口譯</strong>
+              <small>把你的話翻成語音，送到耳機或學員手機</small>
+            </span>
+            <b>{interpreterEnabled ? '開啟' : '關閉'}</b>
+          </button>
+          {(interpreterEnabled || interpreterStatus.state === 'error') && (
+            <p className={`caption-status caption-status-${interpreterStatus.state}`} role="status">
+              <span className="caption-status-dot" aria-hidden="true" />
+              {interpreterStatus.state === 'connecting' && '連線中…'}
+              {interpreterStatus.state === 'live' && [
+                '口譯直播中',
+                interpreterOutput !== 'phones' ? `· ${outputLabel}` : '',
+                interpreterOutput !== 'device' ? `· ${interpreterStatus.listeners} 支手機收聽` : '',
+              ].filter(Boolean).join(' ')}
+              {interpreterStatus.state === 'reconnecting' && `重新連線中（第 ${interpreterStatus.attempt} 次）…`}
+              {interpreterStatus.state === 'silent' && '沒有收到聲音，請檢查麥克風'}
+              {interpreterStatus.state === 'error' && `口譯發生問題：${interpreterStatus.message}`}
+              {interpreterStatus.state === 'off' && '口譯已關閉'}
+            </p>
+          )}
+          {interpreterEnabled && (
+            <>
+              <MicMeter level={interpreterLevel} activity={interpreterActivity} stages={['hearing', 'translating', 'speaking']} />
+              <ChoiceRow
+                label="翻成"
+                options={[{ value: 'en', label: '英文' }, { value: 'zh', label: '中文' }] as Array<{ value: InterpreterLanguage; label: string }>}
+                value={interpreterLanguage}
+                onChange={onChangeInterpreterLanguage}
+              />
+              <ChoiceRow
+                label="送到"
+                options={[{ value: 'phones', label: '學員手機' }, { value: 'device', label: '耳機 / SKAA' }, { value: 'both', label: '兩者' }] as Array<{ value: InterpreterOutput; label: string }>}
+                value={interpreterOutput}
+                onChange={onChangeInterpreterOutputMode}
+              />
+              <p className="caption-hint">
+                {interpreterOutput === 'device'
+                  ? '學員手機不會出現收聽按鈕。'
+                  : `學員手機會出現「收聽口譯」按鈕${interpreterLive ? '' : '（口譯連上後）'}。`}
+              </p>
+              {interpreterText && <p className="interp-text" aria-live="polite">{interpreterText}</p>}
+              <details className="control-more">
+                <summary>聲音與輸出裝置</summary>
+                {interpreterOutput !== 'phones' && (
+                  <>
+                    <label className="caption-vocab-row">
+                      <span className="caption-display-label">輸出到</span>
+                      <select
+                        className="caption-vocab-input"
+                        value={interpreterOutputId}
+                        onChange={(event) => onChangeInterpreterOutput(event.target.value)}
+                      >
+                        <option value="">系統預設輸出</option>
+                        {interpreterOutputs.filter((d) => d.deviceId && d.deviceId !== 'default').map((device) => (
+                          <option key={device.deviceId} value={device.deviceId}>{device.label}</option>
+                        ))}
+                      </select>
+                      <button aria-label="重新整理輸出裝置" className="ghost-button caption-refresh" title="重新整理輸出裝置" type="button" onClick={onRefreshInterpreterOutputs}>
+                        <RefreshCw size={14} />
+                      </button>
+                    </label>
+                    <p className="caption-hint">選 SKAA 發射器。別選教室喇叭，麥克風會把口譯收回去再翻一次。</p>
+                  </>
+                )}
+                <ChoiceRow
+                  label="聲音"
+                  options={[{ value: 'adaptive', label: '跟隨講者' }, { value: 'steady', label: '固定聲音' }] as Array<{ value: InterpreterVoice; label: string }>}
+                  value={interpreterVoice}
+                  onChange={onChangeInterpreterVoice}
+                />
+                {interpreterVoice === 'adaptive' ? (
+                  <p className="caption-hint">最快，語氣隨你起伏。</p>
+                ) : (
+                  <>
+                    <p className="caption-hint">同一個聲音、同一種語氣，慢約一秒。</p>
+                    <label className="caption-vocab-row">
+                      <span className="caption-display-label">聲音</span>
+                      <select className="caption-vocab-input" value={steadyVoice} onChange={(event) => onChangeSteadyVoice(event.target.value)}>
+                        {STEADY_VOICES.map((voice) => <option key={voice.value} value={voice.value}>{voice.label}</option>)}
+                      </select>
+                    </label>
+                    <div className="voice-tone-row">
+                      <span className="caption-display-label">語氣</span>
+                      <div className="voice-tone-presets" role="group" aria-label="語氣範本">
+                        {TONE_PRESETS.map((preset) => (
+                          <button
+                            key={preset.label}
+                            aria-pressed={interpreterTone === preset.text}
+                            className={`caption-display-option${interpreterTone === preset.text ? ' is-active' : ''}`}
+                            type="button"
+                            onClick={() => onChangeInterpreterTone(preset.text)}
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                      </div>
+                      <textarea
+                        aria-label="口譯語氣（可自行描述）"
+                        className="voice-tone-input"
+                        maxLength={400}
+                        placeholder="或自己寫，例如「像廣播主持人，親切、慢一點」。下一句生效。"
+                        value={interpreterTone}
+                        onChange={(event) => onChangeInterpreterTone(event.target.value)}
+                      />
+                    </div>
+                  </>
+                )}
+              </details>
+            </>
+          )}
+        </div>
+
+        <label className="caption-vocab-row mic-row">
+          <span className="caption-display-label"><Mic size={14} /> 麥克風</span>
+          <select
+            className="caption-vocab-input"
+            value={inputDeviceId}
+            onChange={(event) => onChangeInputDevice(event.target.value)}
+          >
+            <option value="">系統預設麥克風</option>
+            {inputDevices.filter((d) => d.deviceId && d.deviceId !== 'default').map((device) => (
+              <option key={device.deviceId} value={device.deviceId}>{device.label}</option>
+            ))}
+          </select>
+          <button aria-label="重新整理麥克風清單" className="ghost-button caption-refresh" title="重新整理麥克風清單" type="button" onClick={onRefreshInputDevices}>
+            <RefreshCw size={14} />
+          </button>
+        </label>
+      </div>
+
+      <div className="control-section">
+        <p className="control-section-label"><Shapes size={15} />互動</p>
         <div className="control-toggle-row">
           <button
             aria-pressed={session.danmaku_enabled}
             className={`control-toggle${session.danmaku_enabled ? ' is-active' : ''}`}
+            title="開啟後，學員可以傳訊息，訊息會飄過大螢幕"
             type="button"
             onClick={onToggleDanmaku}
             disabled={busy}
           >
             {session.danmaku_enabled ? <Eye size={16} /> : <EyeOff size={16} />}
-            <span>彈幕</span>
+            <span>學員留言</span>
             <b>{session.danmaku_enabled ? '開啟' : '關閉'}</b>
           </button>
           <button
             aria-pressed={session.anonymous_enabled}
             className={`control-toggle${session.anonymous_enabled ? ' is-active' : ''}`}
+            title="開啟後，留言與作答結果都不顯示學員姓名"
             type="button"
             onClick={onToggleAnonymous}
             disabled={busy}
           >
             <MessageSquare size={16} />
-            <span>匿名</span>
+            <span>隱藏姓名</span>
             <b>{session.anonymous_enabled ? '開啟' : '關閉'}</b>
           </button>
-          <button
-            aria-pressed={captionsEnabled}
-            className={`control-toggle${captionsEnabled ? ' is-active' : ''}`}
-            title="錄下講者聲音，AI 即時產生中英字幕給學員"
-            type="button"
-            onClick={onToggleCaptions}
-            disabled={busy}
-          >
-            {captionsEnabled ? <Captions size={16} /> : <CaptionsOff size={16} />}
-            <span>字幕</span>
-            <b>{captionsEnabled ? '開啟' : '關閉'}</b>
-          </button>
-          <button
-            aria-pressed={interpreterEnabled}
-            className={`control-toggle${interpreterEnabled ? ' is-active' : ''}`}
-            title="即時口譯：把講者的話同步翻成語音，從選定的輸出裝置（例如 SKAA 發射器）播出"
-            type="button"
-            onClick={onToggleInterpreter}
-            disabled={busy}
-          >
-            <Headphones size={16} />
-            <span>口譯</span>
-            <b>{interpreterEnabled ? '開啟' : '關閉'}</b>
-          </button>
         </div>
-        {/* Always on show, so the microphone can be chosen before anything is switched on. */}
-        <label className="caption-vocab-row">
-            <span className="caption-display-label"><Mic size={14} /> 麥克風</span>
-            <select
-              className="caption-vocab-input"
-              value={inputDeviceId}
-              onChange={(event) => onChangeInputDevice(event.target.value)}
-            >
-              <option value="">系統預設麥克風</option>
-              {inputDevices.filter((d) => d.deviceId && d.deviceId !== 'default').map((device) => (
-                <option key={device.deviceId} value={device.deviceId}>{device.label}</option>
-              ))}
-            </select>
-            <button aria-label="重新整理麥克風清單" className="ghost-button caption-refresh" title="重新整理麥克風清單" type="button" onClick={onRefreshInputDevices}>
-              <RefreshCw size={14} />
-            </button>
-          </label>
-        {(interpreterEnabled || interpreterStatus.state === 'error') && (
-          <p className={`caption-status caption-status-${interpreterStatus.state}`} role="status">
-            <span className="caption-status-dot" aria-hidden="true" />
-            {interpreterStatus.state === 'connecting' && '口譯連線中…'}
-            {interpreterStatus.state === 'live' && [
-              '口譯直播中',
-              interpreterOutput !== 'phones' ? `→ ${interpreterOutputs.find((d) => d.deviceId === interpreterOutputId)?.label ?? '系統預設輸出'}` : '',
-              interpreterOutput !== 'device' ? `· ${interpreterStatus.listeners} 支手機收聽中` : '',
-            ].filter(Boolean).join(' ')}
-            {interpreterStatus.state === 'reconnecting' && `口譯重新連線中（第 ${interpreterStatus.attempt} 次）…`}
-            {interpreterStatus.state === 'silent' && '沒有收到麥克風聲音 — 請檢查麥克風是否靜音或選錯裝置'}
-            {interpreterStatus.state === 'error' && `口譯發生問題：${interpreterStatus.message}`}
-            {interpreterStatus.state === 'off' && '口譯已關閉'}
-          </p>
-        )}
-        {interpreterEnabled && (
-          <>
-            <MicMeter level={interpreterLevel} activity={interpreterActivity} stages={['hearing', 'translating', 'speaking']} />
-            <div className="caption-display-row" role="radiogroup" aria-label="口譯語言">
-              <span className="caption-display-label">翻成</span>
-              {([['en', '英文'], ['zh', '中文']] as Array<[InterpreterLanguage, string]>).map(([value, label]) => (
-                <button
-                  key={value}
-                  aria-checked={interpreterLanguage === value}
-                  className={`caption-display-option${interpreterLanguage === value ? ' is-active' : ''}`}
-                  role="radio"
-                  type="button"
-                  onClick={() => onChangeInterpreterLanguage(value)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            <div className="caption-display-row" role="radiogroup" aria-label="口譯輸出">
-              <span className="caption-display-label">送到</span>
-              {([['device', '耳機 / SKAA'], ['phones', '學生手機'], ['both', '兩者']] as Array<[InterpreterOutput, string]>).map(([value, label]) => (
-                <button
-                  key={value}
-                  aria-checked={interpreterOutput === value}
-                  className={`caption-display-option${interpreterOutput === value ? ' is-active' : ''}`}
-                  role="radio"
-                  type="button"
-                  onClick={() => onChangeInterpreterOutputMode(value)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            {interpreterOutput !== 'device' && (
-              <p className="caption-hint">學生在手機上按「即時口譯」就會直接收到你的口譯聲音（同一個 Wi-Fi 最順）。</p>
-            )}
-            {interpreterOutput !== 'phones' && (
-            <label className="caption-vocab-row">
-              <span className="caption-display-label">輸出到</span>
-              <select
-                className="caption-vocab-input"
-                value={interpreterOutputId}
-                onChange={(event) => onChangeInterpreterOutput(event.target.value)}
-              >
-                <option value="">系統預設輸出</option>
-                {interpreterOutputs.filter((d) => d.deviceId && d.deviceId !== 'default').map((device) => (
-                  <option key={device.deviceId} value={device.deviceId}>{device.label}</option>
-                ))}
-              </select>
-              <button aria-label="重新整理輸出裝置" className="ghost-button caption-refresh" title="重新整理輸出裝置" type="button" onClick={onRefreshInterpreterOutputs}>
-                <RefreshCw size={14} />
-              </button>
-            </label>
-            )}
-            {interpreterOutput !== 'phones' && (
-            <p className="caption-hint">
-              把 SKAA 發射器接上電腦後，在「輸出到」選它，再把耳機發給需要的學生。
-              不要選教室喇叭：麥克風會把口譯聲音收回去再翻一次。
-            </p>
-            )}
-            <div className="caption-display-row" role="radiogroup" aria-label="口譯聲音">
-              <span className="caption-display-label">聲音</span>
-              {([['adaptive', '跟隨講者'], ['steady', '固定聲音']] as Array<[InterpreterVoice, string]>).map(([value, label]) => (
-                <button
-                  key={value}
-                  aria-checked={interpreterVoice === value}
-                  className={`caption-display-option${interpreterVoice === value ? ' is-active' : ''}`}
-                  role="radio"
-                  type="button"
-                  onClick={() => onChangeInterpreterVoice(value)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            {interpreterVoice === 'adaptive' ? (
-              <p className="caption-hint">跟隨講者：模型會照你每一句的語氣、音高說話，最快，但語氣會隨你的講法起伏。想要始終如一的聲音，選「固定聲音」。</p>
-            ) : (
-              <>
-                <label className="caption-vocab-row">
-                  <span className="caption-display-label">用誰的聲音</span>
-                  <select className="caption-vocab-input" value={steadyVoice} onChange={(event) => onChangeSteadyVoice(event.target.value)}>
-                    {STEADY_VOICES.map((voice) => <option key={voice.value} value={voice.value}>{voice.label}</option>)}
-                  </select>
-                </label>
-                <div className="voice-tone-row">
-                  <span className="caption-display-label">語氣</span>
-                  <div className="voice-tone-presets" role="group" aria-label="語氣範本">
-                    {TONE_PRESETS.map((preset) => (
-                      <button
-                        key={preset.label}
-                        aria-pressed={interpreterTone === preset.text}
-                        className={`caption-display-option${interpreterTone === preset.text ? ' is-active' : ''}`}
-                        type="button"
-                        onClick={() => onChangeInterpreterTone(preset.text)}
-                      >
-                        {preset.label}
-                      </button>
-                    ))}
-                  </div>
-                  <textarea
-                    aria-label="口譯語氣（可自行描述）"
-                    className="voice-tone-input"
-                    maxLength={400}
-                    placeholder="也可以自己寫：例如「像廣播主持人，親切、慢一點、每句都一樣穩」。改了會在下一句生效。"
-                    value={interpreterTone}
-                    onChange={(event) => onChangeInterpreterTone(event.target.value)}
-                  />
-                </div>
-                <p className="caption-hint">固定聲音：把模型翻好的文字交給同一個語音朗讀，語氣不會跳。比跟隨講者慢約一秒。</p>
-              </>
-            )}
-            {interpreterText && <p className="interp-text" aria-live="polite">{interpreterText}</p>}
-          </>
-        )}
-        {(captionsEnabled || captionStatus.state === 'error') && (
-          <p className={`caption-status caption-status-${captionStatus.state}`} role="status">
-            <span className="caption-status-dot" aria-hidden="true" />
-            {captionStatus.state === 'connecting' && '字幕連線中…'}
-            {captionStatus.state === 'live' && '字幕直播中'}
-            {captionStatus.state === 'reconnecting' && `字幕重新連線中（第 ${captionStatus.attempt} 次）…`}
-            {captionStatus.state === 'silent' && '沒有收到麥克風聲音 — 請檢查麥克風是否靜音或選錯裝置'}
-            {captionStatus.state === 'error' && `字幕發生問題：${captionStatus.message}`}
-            {captionStatus.state === 'off' && '字幕已關閉'}
-          </p>
-        )}
-        {captionsEnabled && (
-          <>
-            <MicMeter level={captionLevel} activity={captionActivity} stages={['hearing', 'transcribing', 'translating']} />
-            <div className="caption-display-row" role="radiogroup" aria-label="字幕顯示語言">
-              <span className="caption-display-label">字幕語言</span>
-              {CAPTION_DISPLAY_OPTIONS.map((option) => (
-                <button
-                  key={option.value}
-                  aria-checked={captionDisplay === option.value}
-                  className={`caption-display-option${captionDisplay === option.value ? ' is-active' : ''}`}
-                  role="radio"
-                  type="button"
-                  onClick={() => onChangeCaptionDisplay(option.value)}
-                >
-                  {option.label}
-                </button>
-              ))}
-            </div>
-            <div className="caption-display-row" role="radiogroup" aria-label="字幕大小">
-              <span className="caption-display-label">字幕大小</span>
-              {CAPTION_SIZE_OPTIONS.map((option) => (
-                <button
-                  key={option.value}
-                  aria-checked={captionSize === option.value}
-                  className={`caption-display-option${captionSize === option.value ? ' is-active' : ''}`}
-                  role="radio"
-                  type="button"
-                  onClick={() => onChangeCaptionSize(option.value)}
-                >
-                  {option.label}
-                </button>
-              ))}
-            </div>
-            <div className="caption-display-row" role="radiogroup" aria-label="字幕樣式">
-              <span className="caption-display-label">字幕樣式</span>
-              {CAPTION_STYLE_OPTIONS.map((option) => (
-                <button
-                  key={option.value}
-                  aria-checked={captionStyle === option.value}
-                  className={`caption-display-option${captionStyle === option.value ? ' is-active' : ''}`}
-                  role="radio"
-                  type="button"
-                  onClick={() => onChangeCaptionStyle(option.value)}
-                >
-                  {option.label}
-                </button>
-              ))}
-            </div>
-            <label className="caption-vocab-row">
-              <span className="caption-display-label">課程關鍵詞</span>
-              <input
-                className="caption-vocab-input"
-                maxLength={600}
-                placeholder="今日專有名詞，逗號分隔；下次開啟字幕時生效"
-                type="text"
-                value={captionVocabulary}
-                onChange={(event) => onChangeCaptionVocabulary(event.target.value)}
-              />
-            </label>
-          </>
-        )}
-      </div>
-
-      <div className="control-section">
-        <p className="control-section-label"><Shapes size={15} />課堂活動</p>
         <div className="control-action-grid">
           {onCaptureScreen && (
             <button className="control-action share-action" type="button" onClick={onCaptureScreen} disabled={busy}>
               <span className="control-action-icon"><MonitorUp size={18} /></span>
-              截圖派題
+              截圖出題
             </button>
           )}
           <button className="control-action share-action" type="button" onClick={onOpenTextDispatch} disabled={busy}>
             <span className="control-action-icon"><Send size={18} /></span>
-            文字派送
+            傳文字或連結
           </button>
           <button className="control-action energy-control-action" type="button" onClick={onOpenWordCloud} disabled={busy}>
             <span className="control-action-icon"><Cloud size={18} /></span>
-            彈幕文字雲
+            留言文字雲
           </button>
         </div>
       </div>
 
       <div className="control-section">
-        <p className="control-section-label"><Sparkles size={15} />課堂收尾</p>
-        <div className="control-footer-actions">
-          <button className="stop-question-button" type="button" onClick={onStopQuestion} disabled={busy || !session.current_question_id}>
-            <Square size={16} />
-            停止作答
-          </button>
-          <button className="exit-ticket-button" type="button" onClick={onGenerateExitTicket} disabled={busy || Boolean(session.exit_ticket_prompt)}>
-            <Sparkles size={17} />
-            {session.exit_ticket_prompt ? 'Exit Ticket 已派送' : 'AI 生成 Exit Ticket'}
-          </button>
-        </div>
+        <p className="control-section-label"><Sparkles size={15} />收尾</p>
+        <button className="exit-ticket-button" type="button" onClick={onGenerateExitTicket} disabled={busy || Boolean(session.exit_ticket_prompt)}>
+          <Sparkles size={17} />
+          {session.exit_ticket_prompt ? 'Exit Ticket 已派送' : 'AI 生成 Exit Ticket'}
+        </button>
+        <button className="end-class-button" type="button" onClick={onEndClass} disabled={busy}>
+          <DoorOpen size={16} />
+          下課並產生報告
+        </button>
       </div>
-
-      <button className="end-class-button" type="button" onClick={onEndClass} disabled={busy}>
-        <DoorOpen size={16} />
-        下課並產生報告
-      </button>
     </section>
+  )
+}
+
+/** A short row of mutually exclusive choices. */
+function ChoiceRow<T extends string>({ label, options, value, onChange }: {
+  label: string
+  options: Array<{ value: T; label: string }>
+  value: T
+  onChange: (value: T) => void
+}) {
+  return (
+    <div className="caption-display-row" role="radiogroup" aria-label={label}>
+      <span className="caption-display-label">{label}</span>
+      {options.map((option) => (
+        <button
+          key={option.value}
+          aria-checked={value === option.value}
+          className={`caption-display-option${value === option.value ? ' is-active' : ''}`}
+          role="radio"
+          type="button"
+          onClick={() => onChange(option.value)}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
   )
 }
