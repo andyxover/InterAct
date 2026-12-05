@@ -1,6 +1,6 @@
 import type { CaptionStatus } from '../lib/liveCaptions'
 import { BellRing, Captions, CaptionsOff, Cloud, Dice5, DoorOpen, Eye, EyeOff, Headphones, Languages, MessageSquare, Mic, MonitorUp, RefreshCw, Send, Shapes, Sparkles, Square, Users } from 'lucide-react'
-import type { InputDevice, InterpreterLanguage, InterpreterOutput, InterpreterProvider, InterpreterStatus, InterpreterVoice, OutputDevice } from '../lib/liveInterpreter'
+import type { InputDevice, InterpreterLanguage, InterpreterOutput, InterpreterStatus, InterpreterVoice, OutputDevice } from '../lib/liveInterpreter'
 import type { Session } from '../types'
 import { MicMeter } from './MicMeter'
 import type { MeterActivity } from './MicMeter'
@@ -74,8 +74,6 @@ type Props = {
   onRefreshInputDevices: () => void
   interpreterVoice: InterpreterVoice
   onChangeInterpreterVoice: (voice: InterpreterVoice) => void
-  interpreterEngine: InterpreterProvider
-  onChangeInterpreterEngine: (engine: InterpreterProvider) => void
   steadyVoice: string
   onChangeSteadyVoice: (voice: string) => void
   interpreterTone: string
@@ -131,8 +129,6 @@ export function PresenterControlPanel({
   onRefreshInputDevices,
   interpreterVoice,
   onChangeInterpreterVoice,
-  interpreterEngine,
-  onChangeInterpreterEngine,
   steadyVoice,
   onChangeSteadyVoice,
   interpreterTone,
@@ -307,18 +303,7 @@ export function PresenterControlPanel({
               </p>
               {interpreterText && <p className="interp-text" aria-live="polite">{interpreterText}</p>}
               <details className="control-more">
-                <summary>翻譯引擎、聲音與輸出裝置</summary>
-                <ChoiceRow
-                  label="引擎"
-                  options={[{ value: 'openai', label: '跟得上' }, { value: 'gemini', label: '較精準' }] as Array<{ value: InterpreterProvider; label: string }>}
-                  value={interpreterEngine}
-                  onChange={onChangeInterpreterEngine}
-                />
-                <p className="caption-hint">
-                  {interpreterEngine === 'openai'
-                    ? '落後約 3 秒，連續講課也跟得上。偶爾會精簡句子。'
-                    : '用詞較完整，但說得比你慢，講越久落後越多（連講一分鐘約落後 40 秒）。適合短句、有停頓的場合。'}
-                </p>
+                <summary>聲音與輸出裝置</summary>
                 {interpreterOutput !== 'phones' && (
                   <>
                     <label className="caption-vocab-row">

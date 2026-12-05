@@ -20,7 +20,7 @@ import { finalizeLottery } from '../lib/lottery'
 import { startCaptionRecorder } from '../lib/liveCaptions'
 import type { CaptionStatus } from '../lib/liveCaptions'
 import { listInputDevices, listOutputDevices, startInterpreter } from '../lib/liveInterpreter'
-import type { InputDevice, InterpreterLanguage, InterpreterOutput, InterpreterProvider, InterpreterStatus, InterpreterVoice, OutputDevice } from '../lib/liveInterpreter'
+import type { InputDevice, InterpreterLanguage, InterpreterOutput, InterpreterStatus, InterpreterVoice, OutputDevice } from '../lib/liveInterpreter'
 import { announceFeatures, FEATURES_HEARTBEAT_MS } from '../lib/liveFeatures'
 import { onLiveEvent } from '../lib/liveChannel'
 import { getPresenterToken } from '../lib/presenterAuth'
@@ -103,7 +103,6 @@ export function PresenterPage() {
   // Which translation engine. OpenAI keeps pace with a teacher who talks
   // continuously; Gemini words things more carefully but speaks longer than
   // the speaker and falls further behind the longer the talk runs.
-  const [interpreterEngine, setInterpreterEngine] = useState<InterpreterProvider>(() => (localStorage.getItem('interact_interp_engine') === 'gemini' ? 'gemini' : 'openai'))
   const [interpreterTone, setInterpreterTone] = useState(() => localStorage.getItem('interact_interp_tone') ?? TONE_PRESETS[0].text)
   // The tone is read when each sentence is spoken, so an edit takes effect on
   // the next sentence without restarting the interpreter.
@@ -179,10 +178,6 @@ export function PresenterPage() {
     setInterpreterVoice(voice)
     localStorage.setItem('interact_interp_voice', voice)
   }
-  function changeInterpreterEngine(engine: InterpreterProvider) {
-    setInterpreterEngine(engine)
-    localStorage.setItem('interact_interp_engine', engine)
-  }
   function changeSteadyVoice(voice: string) {
     setSteadyVoice(voice)
     localStorage.setItem('interact_interp_steady_voice', voice)
@@ -216,7 +211,7 @@ export function PresenterPage() {
           outputDeviceId: interpreterOutputId,
           inputDeviceId,
           voice: interpreterVoice,
-          provider: interpreterEngine,
+          provider: 'openai',
           steadyVoice,
           get tone() { return interpreterToneRef.current },
           onStatus: setInterpreterStatus,
@@ -241,7 +236,7 @@ export function PresenterPage() {
       setInterpreterActivity(null)
     }
     // Language, device and voice changes restart the interpreter on purpose; the tone does not.
-  }, [interpreterOn, interpreterLanguage, interpreterOutput, interpreterOutputId, inputDeviceId, interpreterVoice, interpreterEngine, steadyVoice, refreshInterpreterOutputs, sessionId])
+  }, [interpreterOn, interpreterLanguage, interpreterOutput, interpreterOutputId, inputDeviceId, interpreterVoice, steadyVoice, refreshInterpreterOutputs, sessionId])
 
   useEffect(() => {
     if (!captionsOn) return
@@ -1108,8 +1103,6 @@ export function PresenterPage() {
           onRefreshInputDevices={refreshInterpreterOutputs}
           interpreterVoice={interpreterVoice}
           onChangeInterpreterVoice={changeInterpreterVoice}
-          interpreterEngine={interpreterEngine}
-          onChangeInterpreterEngine={changeInterpreterEngine}
           steadyVoice={steadyVoice}
           onChangeSteadyVoice={changeSteadyVoice}
           interpreterTone={interpreterTone}
